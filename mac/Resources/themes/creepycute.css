@@ -1,0 +1,38 @@
+/* SoundQuar "Creepy cute" for soundcloud.com: the dark site turned light pink and white.
+   The page content (#app) or, when logged in, the frame SoundCloud draws its pages in is inverted
+   with a filter; pictures inside are inverted once more so their colours are exact. Inside the
+   inverted parts colours are written as their opposites: #001910 shows as pale pink, #00b065 as pink.
+   The part after the @frames marker is applied inside SoundCloud's own frames. Checked in WebKit. */
+
+:root { color-scheme: light; }
+html, body, body.theme-dark { background-color: #ffe6ef !important; }
+html:not(.sq-v2) #app, iframe[class*="webiIframeV2"] { filter: invert(1) !important; }
+#app { background-color: #001910 !important; }
+body.theme-dark #content, body.theme-dark .l-container, body.theme-dark .l-content { background: transparent !important; }
+#app img, #app video, #app picture, #app canvas, #app .sc-artwork, #app .image__full, #app [style*="background-image"] { filter: invert(1) !important; }
+#app a:not([class*="Button"]):not([class*="button"]) { color: #00b065 !important; }
+#app .playableTile__artwork, #app .playableTile__image, #app .sc-artwork, #app .image { border-radius: 0 !important; }
+
+/* pink dot screen over everything (outside the inverted parts: real colours) */
+html::after {
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 2147483646;
+  background-image: radial-gradient(rgba(255, 79, 154, .3) 1.1px, transparent 1.6px);
+  background-size: 7px 7px;
+}
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-thumb { background: #ff4f9a; border: 3px solid #1c1418; border-radius: 0; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #ffe4ee; }
+
+/*@frames*/
+/* inside the logged-in frame, which the page inverts as a whole */
+html, body { background-color: #001910 !important; }
+img, video, picture, canvas, .sc-artwork, .image__full, [style*="background-image"] { filter: invert(1) !important; }
+a:not([class*="Button"]):not([class*="button"]) { color: #00b065 !important; }
+/* chips (comment times "0:34", tags): grey with blue text came out light grey with brown text;
+   now pink with near-black text and square corners (written inverted: #00b065 = pink, #e3ebe7 = #1c1418) */
+.MuiChip-root { background-color: #00b065 !important; border-radius: 0 !important; }
+.MuiChip-root:hover { background-color: #009a58 !important; }
+.MuiChip-root, .MuiChip-root .MuiChip-label, .MuiChip-root .MuiTypography-root { color: #e3ebe7 !important; }
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-thumb { background: #00b065; border: 3px solid #e3ebe7; border-radius: 0; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #001b11; }

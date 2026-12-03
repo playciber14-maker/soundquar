@@ -1,0 +1,35 @@
+/* SoundQuar "Y2K" for soundcloud.com: the dark site turned light, sky blue and white.
+   Same method as Creepy cute: the page content (#app) or, when logged in, the frame SoundCloud
+   draws its pages in is inverted with a filter; pictures inside are inverted back so their colours
+   are exact. Inside the inverted parts colours are written as their opposites:
+   #150c00 shows as #eaf3ff (sky white), #e0b027 as #1f4fd8 (blue), #000 as #fff.
+   The site's own orange turns sky blue on its own. The part after @frames goes inside SoundCloud's frames. */
+
+:root { color-scheme: light; }
+html, body, body.theme-dark { background-color: #eaf3ff !important; }
+html:not(.sq-v2) #app, iframe[class*="webiIframeV2"] { filter: invert(1) !important; }
+#app { background-color: #150c00 !important; }
+body.theme-dark #content, body.theme-dark .l-container, body.theme-dark .l-content { background: transparent !important; }
+#app img, #app video, #app picture, #app canvas, #app .sc-artwork, #app .image__full, #app [style*="background-image"] { filter: invert(1) !important; }
+#app a:not([class*="Button"]):not([class*="button"]) { color: #e0b027 !important; }
+#app .playableTile__artwork, #app .playableTile__image, #app .sc-artwork, #app .image { border-radius: 14px !important; overflow: hidden; }
+body { font-family: Tahoma, Verdana, sans-serif !important; }
+h1, h2, h3, .mixedSelectionModule__titleText { font-family: "Arial Black", Arial, sans-serif !important; font-style: italic; }
+
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-thumb { background: #1f4fd8; border: 3px solid #eaf3ff; border-radius: 12px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #eaf3ff; }
+
+/*@frames*/
+/* inside the logged-in frame, which the page inverts as a whole */
+html, body { background-color: #150c00 !important; }
+body { font-family: Tahoma, Verdana, sans-serif !important; }
+img, video, picture, canvas, .sc-artwork, .image__full, [style*="background-image"] { filter: invert(1) !important; }
+a:not([class*="Button"]):not([class*="button"]) { color: #e0b027 !important; }
+/* chips (comment times, tags): blue with white text (written inverted) */
+.MuiChip-root { background-color: #e0b027 !important; border-radius: 12px !important; }
+.MuiChip-root:hover { background-color: #e5bb3f !important; }
+.MuiChip-root, .MuiChip-root .MuiChip-label, .MuiChip-root .MuiTypography-root { color: #000 !important; }
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-thumb { background: #e0b027; border: 3px solid #150c00; border-radius: 12px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #150c00; }

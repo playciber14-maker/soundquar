@@ -1,0 +1,37 @@
+/* SoundQuar "Glitchcore" for soundcloud.com: near-black violet, acid green links and chips,
+   square covers, a faint violet halftone. Only colours and shapes; the site's own orange buttons stay.
+   The part after @frames goes inside SoundCloud's own frames. */
+
+:root { color-scheme: dark; }
+html, body, body.theme-dark { background-color: #0a0410 !important; }
+#app { background-color: #0a0410 !important; }
+body.theme-dark #content, body.theme-dark .l-container, body.theme-dark .l-content { background: transparent !important; }
+#app a:not([class*="Button"]):not([class*="button"]) { color: #39ff6a !important; }
+#app .playableTile__artwork, #app .playableTile__image, #app .sc-artwork, #app .image { border-radius: 2px !important; }
+#app .playableTile__artwork { box-shadow: 0 0 18px rgba(176, 38, 255, .35); }
+body { font-family: Verdana, sans-serif !important; }
+h1, h2, h3, .mixedSelectionModule__titleText {
+  font-family: Impact, "Arial Black", sans-serif !important; letter-spacing: .04em; text-transform: uppercase;
+  text-shadow: -2px 0 #b026ff, 2px 0 #39ff6a;
+}
+
+/* faint violet halftone over the page */
+html::after {
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 2147483646;
+  background-image: radial-gradient(rgba(176, 38, 255, .12) 1px, transparent 1.5px);
+  background-size: 7px 7px;
+}
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #39ff6a; border: 3px solid #0a0410; border-radius: 0; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #0a0410; }
+
+/*@frames*/
+html, body { background-color: #0a0410 !important; }
+body { font-family: Verdana, sans-serif !important; }
+a:not([class*="Button"]):not([class*="button"]) { color: #39ff6a !important; }
+.MuiChip-root { background-color: #39ff6a !important; border-radius: 0 !important; }
+.MuiChip-root:hover { background-color: #2ee05a !important; }
+.MuiChip-root, .MuiChip-root .MuiChip-label, .MuiChip-root .MuiTypography-root { color: #000 !important; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #39ff6a; border: 3px solid #0a0410; border-radius: 0; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #0a0410; }

@@ -1,0 +1,39 @@
+@import "tailwindcss";
+@import "./presets.css";
+@import "./backdrop.css";
+
+/* «Классика»: the same values as the Mac version (Theme.swift, DesignTokens.classic). */
+@theme {
+  --color-side-top: #2c1938;
+  --color-side-bottom: #120c19;
+  --color-content-top: #2a1238;
+  --color-content-bottom: #1a0d26;
+  --color-surface: #352543;
+  --color-line: #4c2f5d;
+  --color-ink: #faf4fe;
+  --color-ink-2: #c4b3d1;
+  --color-ink-3: #7a6388;
+  --color-accent: #b44cf0;
+  --color-accent-2: #d8b4fe;
+  --color-on-accent: #ffffff;
+  --color-ornament: #4c2f5d;
+  --color-fade: #ffffff;                 /* base of faint hovers and fills: white on dark looks, black on light ones */
+  --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-title: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-label: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --radius-card: 12px;
+}
+/* The values above are the Classic look; ui/design.tsx writes the chosen look over them on <html>. */
+
+/* Fonts that ship with the app (SIL OFL, the same files as the Mac version). */
+@font-face { font-family: "UnifrakturMaguntia"; src: url("/fonts/UnifrakturMaguntia-Book.ttf") format("truetype"); font-display: swap; }
+@font-face { font-family: "Pixelify Sans"; src: url("/fonts/PixelifySans.ttf") format("truetype"); font-weight: 400 700; font-display: swap; }
+html { font-size: calc(16px * var(--sq-body-scale, 1)); }
+
+html, body, #root { height: 100%; }
+body { margin: 0; background: var(--color-side-bottom); color: var(--color-ink); font-family: var(--font-sans); overflow: hidden; user-select: none; }
+input { user-select: text; }
+
+/* Quiet scrollbars: a thin light thumb on a transparent track (the default white bar clashes with the dark pages). */
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--color-fade) 22%, transparent) transparent; }

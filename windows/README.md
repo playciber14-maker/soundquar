@@ -1,0 +1,59 @@
+# SoundQuar для Windows
+
+Клиент SoundCloud для Windows на Tauri 2 + React. Музыку играет сам сайт soundcloud.com в окне за краем экрана, поверх него нарисован свой интерфейс. Неофициальное приложение, не связано с SoundCloud.
+
+## Сборка установщика на Mac (кросс-сборка)
+
+Нужно: Rust (`~/.cargo/bin`) с целью `x86_64-pc-windows-msvc`, `cargo-xwin`, Homebrew `llvm`, `lld`, `makensis`.
+Windows SDK и CRT скачивает cargo-xwin в `~/Library/Caches/cargo-xwin` (лицензию Microsoft нужно принять самому при первой сборке).
+
+```bash
+export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8   # без этого makensis 3.13 падает с std::bad_alloc
+export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH"
+npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
+```
+
+Установщик: `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`.
+
+## Устройство
+
+- окно `main`: `dist/index.html` (кнопки проверки, отчёт);
+- окно `site`: soundcloud.com за краем экрана, внутри `hooks/api-bridge.js` (из Mac-версии) и `hooks/site.js`;
+- сайту разрешена только команда `sq_post` (`capabilities/site.json`);
+- настоящие клики: `Input.dispatchMouseEvent` через DevTools-протокол WebView2 (`site_click` в `src/lib.rs`).
+
+## W1 (0.1.0): interface shell and player
+- `app/`: React + TypeScript + Vite + Tailwind + Motion. `npm --prefix app test` (Vitest), `npm --prefix app run build`.
+- Logic without a window: `app/src/lib/player.ts`, `store.ts` (optimistic Play/Pause with rollback, volume, shuffle off by default, start by address). `mock.ts` is a pretend site for browser previews (`?page=settings`, `?paused`, `?liked`).
+- `src-tauri/hooks/bridge.js` and `volume-hook.js` are ported from the Mac app (messages go through `sq_post`).
+- `src-tauri/src/rules.rs`: the whitelist of commands (`site_call`) and the real-click permission (clicks only just after a command that needs one). `cargo test --lib` in `src-tauri`.
+- Build: `npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc` (with `LANG=en_US.UTF-8`, see above).
+- The W0 check page is kept: Settings → «Диагностика» (`app/public/diag.html`).
+
+## W2 (0.2.0): Library, History, data layer
+- Data goes through the site's own session: `apiGet` (Rust whitelist in `rules.rs`) → `__sqFetch` in `bridge.js` → pieces of 8000 chars → `app/src/lib/api.ts`.
+- Models and calculations: `models.ts`, `genres.ts`; loading and the saved copy (IndexedDB): `library.ts`, `data.ts`, `cache.ts`; waveform: `waveform.ts`.
+- Pages: `app/src/pages/Library.tsx`, `History.tsx`. Browser previews (`?page=library`, `?page=history`) show invented data only (`lib/preview.ts`).
+
+## W3 (0.3.0): Home and Catalog
+- Catalog: `catalog.ts`, `catalog-model.ts` (Discover shelves, genre charts, "from your taste", search). Home: `home.ts` (the personal mix, "Flow", favorites, fresh, deeper). Pages `Catalog.tsx`, `Home.tsx`.
+
+## W4 (0.4.0): playlist page
+- `app/src/lib/playlist.ts` (`PlaylistModel`: load, 50 tracks per batch, search, start addresses), page `app/src/pages/Playlist.tsx`; a card opens the page, the play button on a card plays at once. Back returns to the same scroll place (`ui/nav.ts`, `App.tsx`). `PlayerStore.playUrl(url, fallbacks)` tries the next address when the site cannot start the first.
+- Preview: `?n=500` opens an invented playlist of 500 tracks.
+
+## W5 (0.5.0): window, tray, media panel, icon, start screen
+- Window size and place: `tauri-plugin-window-state` (main window only); one instance: `tauri-plugin-single-instance`; `src/window.rs` centers a window that is out of reach.
+- Tray: `src/tray.rs` (menu, close to tray, switch in Settings → «Окно»; `lib/traysetting.ts`).
+- System media panel (SMTC): `src/media.rs` (`souvlaki`), `app/src/lib/media.ts`; the panel's buttons use the same checked commands as the tray.
+- Icon: `scripts/make-icon.py` (needs Pillow) draws `src-tauri/icons/src.png` and `tray.png`; `npx tauri icon` makes the `.ico`.
+- Start screen: in `app/index.html`; window background in `tauri.conf.json`.
+
+## W6 (0.6.0): the Mac look, for Windows
+- **Five styles** (Готика by default, Creepy cute, Y2K, Glitchcore, Классика): `app/src/lib/design.ts` (tokens, same values as the Mac `Theme.swift`), `presets.css`, `ui/ornaments.tsx`, `ui/art.tsx`. Effects level «Полные / Спокойные / Выкл.».
+- **Live background**: `ui/LiveBackdrop.tsx`, `backdrop.css`, `lib/backdrop.ts` (CSS animations, pulse to the wave, pauses when the window is hidden).
+- **Shell like on Mac**: icon rail (72 px), search in the top bar (Ctrl K), floating player bar, History as a timeline, start video (`app/public/splash`), shortcuts (`ui/useShortcuts.ts`), own title bar (`ui/TitleBar.tsx`).
+- **Discord status**: `src-tauri/src/discord.rs` (named pipe `\\.\pipe\discord-ipc-N`), card in Settings; needs your own Application ID.
+- **Site look**: `app/src/themes/*.css` (copied from the Mac app) + `lib/sitestyle.ts`; Rust `src/sitestyle.rs` and `hooks/style.js` apply it to the site window; own CSS in `%APPDATA%\SoundQuar\custom.css`; API path log (off by default) in `%LOCALAPPDATA%\SoundQuar\Logs\api-paths.log`, only paths and parameter names.
+- **Differences from Mac**: Windows has no Hoefler Text, Menlo, Andale Mono, so Georgia/Cambria/Consolas are used; `hide-site-player.css` is not used (the site window is off screen); rendering engine is WebView2, so it is the same colours, shapes and layout, not the same pixels.
+- Preview in a browser (`app/dist` + `python3 -I -m http.server`): `?page=home|catalog|library|history|settings`, `?n=500`, `?titlebar=1`, `?splash`; the style is chosen in Settings (`localStorage` key `sq.preset`).

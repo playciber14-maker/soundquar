@@ -1,0 +1,8 @@
+/* SoundQuar: hide the site's own header (the app has a native top bar instead). */
+#app > header.header, .header { display: none !important; }
+#content, .l-content { margin-top: 0 !important; padding-top: 12px !important; }
+/* logged-in layout: the page lives in a frame under #app, so nothing may sit above it */
+html.sq-v2 #content, html.sq-v2 .l-content { padding-top: 0 !important; }
+/* the logged-in <body> is a grid whose first row (46px) holds the hidden header */
+html.sq-v2 body { grid-template-rows: 0px 100vh 0px !important; }
+html.sq-v2 iframe[class*="webiIframeV2"] { height: 100vh !important; }

@@ -1,0 +1,155 @@
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { PlayerStore, type Transport } from './lib/store';
+import { discordConfig, discordUpdate, inTauri, mediaUpdate, setCloseToTray, siteOpen, tauriTransport } from './lib/tauri';
+import { webStorage } from './lib/store';
+import { loadCloseToTray } from './lib/traysetting';
+import { syncMedia } from './lib/media';
+import { loadDiscord, syncDiscord } from './lib/discord';
+import { mockTransport } from './lib/mock';
+import { ApiClient } from './lib/api';
+import { idbStore, MemoryStore } from './lib/cache';
+import { DataApi } from './lib/data';
+import { LibraryModel } from './lib/library';
+import { WaveformService } from './lib/waveform';
+import { previewCatalog, previewHome, previewPlaylist, previewSnapshot, previewWaveform } from './lib/preview';
+import { PlaylistModel, type PlaylistRef } from './lib/playlist';
+import { CatalogModel, TrackPool } from './lib/catalog-model';
+import { HomeModel } from './lib/home';
+import { PlayerBar } from './ui/PlayerBar';
+import { TitleBar } from './ui/TitleBar';
+import { LiveBackdrop } from './ui/LiveBackdrop';
+import { SiteStyleSync } from './ui/SiteStyleSync';
+import { useShortcuts } from './ui/useShortcuts';
+import { useCoverTint, useMusicPulse } from './ui/useAmbience';
+import { Sidebar } from './ui/Sidebar';
+import { TopBar } from './ui/TopBar';
+import { useNav } from './ui/nav';
+import { Placeholder } from './pages/Placeholder';
+import { Settings } from './pages/Settings';
+import { LibraryPage } from './pages/Library';
+import { HistoryPage } from './pages/History';
+import { CatalogPage } from './pages/Catalog';
+import { HomePage } from './pages/Home';
+import { PlaylistPage } from './pages/Playlist';
+
+function makeTransport(): Transport {
+  if (inTauri()) return tauriTransport();
+  const q = new URLSearchParams(location.search);
+  return mockTransport({ playing: q.get('paused') === null, position: Number(q.get('pos') ?? 42), liked: q.get('liked') !== null });
+}
+
+export function App() {
+  const app = useMemo(() => {
+    const transport = makeTransport();
+    const real = inTauri();
+    const store = new PlayerStore(transport);
+    const api = new ApiClient(transport);
+    const data = new DataApi(api);
+    const disk = real ? idbStore() : new MemoryStore();
+    const library = new LibraryModel(data, disk);
+    const pool = new TrackPool(data);
+    const catalog = new CatalogModel(data, pool, disk);
+    const home = new HomeModel(data, pool, disk);
+    const playlist = new PlaylistModel(data, pool, real ? undefined : (ref) => previewPlaylist(ref, Date.now(), Number(new URLSearchParams(location.search).get('n')) || ref.trackCount));
+    if (!real) {                                                         // a browser preview shows invented data only
+      const snap = previewSnapshot(Date.now());
+      library.showPreview(snap);
+      pool.remember(snap.likedPool);
+      catalog.showPreview(previewCatalog(Date.now(), snap));
+      home.showPreview(previewHome(snap));
+    }
+    const waves = new WaveformService(api);
+    const waveformFor = real ? (u: string) => waves.get(u) : async (u: string) => previewWaveform(u.length);
+    return { store, api, library, catalog, home, playlist, waveformFor };
+  }, []);
+  const { store, library, catalog, home, playlist, waveformFor } = app;
+  useEffect(() => () => { app.store.dispose(); app.api.dispose(); }, [app]);
+  const view = useSyncExternalStore(store.subscribeView, store.getView);
+  useMusicPulse(store, waveformFor);
+  const tint = useCoverTint(view.hasTrack ? view.track.artwork : '');
+  useEffect(() => (inTauri() ? syncMedia(store, (i) => { void mediaUpdate(i).catch(() => undefined); }) : undefined), [store]);
+  useEffect(() => {
+    if (!inTauri()) return undefined;
+    const p = loadDiscord(webStorage());
+    void discordConfig(p.enabled, p.clientId).catch(() => undefined);
+    return syncDiscord(store, (i) => { void discordUpdate(i).catch(() => undefined); });
+  }, [store]);
+  useEffect(() => { void setCloseToTray(loadCloseToTray(webStorage())).catch(() => undefined); }, []);
+
+  // The Catalog's "from your taste" rows follow the Library's genre fingerprint (previews keep their invented rows).
+  const lib = useSyncExternalStore(library.subscribe, library.getView);
+  const snap = lib.snapshot;
+  useEffect(() => {
+    if (!inTauri() || !snap || lib.state.kind !== 'ready') return;
+    void catalog.setFingerprint(snap.fingerprint, snap.profile.id);
+  }, [catalog, snap, lib.state.kind]);
+
+  // The Home page is built from what the Library and the Catalog loaded; it rebuilds when those change.
+  const cat = useSyncExternalStore(catalog.subscribe, catalog.getView);
+  const homeInput = (force: boolean) => ({
+    sections: cat.sections, charts: cat.charts, fingerprint: snap?.fingerprint ?? null, topArtists: snap?.topArtists ?? [], userId: snap?.profile.id ?? null, force,
+  });
+  useEffect(() => {
+    if (!inTauri() || !snap || lib.state.kind !== 'ready' || cat.state.kind !== 'ready') return;
+    void home.update(homeInput(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [home, snap, lib.state.kind, cat.sections, cat.charts, cat.state.kind]);
+  const q = new URLSearchParams(location.search);
+  const startList: PlaylistRef | undefined = !inTauri() && q.get('n') ? {
+    id: 'preview', isSystem: false, title: 'Ночная дорога', subtitle: 'Example Artist', artworkUrl: null, permalinkUrl: 'https://soundcloud.com/example/sets/night-road', trackCount: Number(q.get('n')), likes: 1840, isAlbum: false, genre: null,
+  } : undefined;
+  const nav = useNav((q.get('page') as never) || 'home', startList);
+  const searchBox = useRef<HTMLInputElement>(null);
+  const [incoming, setIncoming] = useState<{ q: string; tick: number } | null>(null);
+
+  // Each screen remembers how far it was scrolled, so "back" returns to the same place.
+  const main = useRef<HTMLElement>(null);
+  const scrolls = useRef(new Map<number, number>());
+  const remember = () => { if (main.current) scrolls.current.set(nav.at, main.current.scrollTop); };
+  const restore = (at: number) => { if (main.current) main.current.scrollTop = scrolls.current.get(at) ?? 0; };
+  const walk = (fn: () => void) => () => { remember(); fn(); };
+  const goTo = (p: Parameters<typeof nav.go>[0]) => { remember(); for (const k of [...scrolls.current.keys()]) if (k > nav.at) scrolls.current.delete(k); nav.go(p); };
+  const focusSearch = () => { searchBox.current?.focus(); searchBox.current?.select(); };
+  const search = (text: string) => { setIncoming((i) => ({ q: text, tick: (i?.tick ?? 0) + 1 })); goTo('catalog'); };
+  const reload = () => {
+    if (nav.page === 'library' || nav.page === 'history') void library.refresh();
+    else if (nav.page === 'catalog') void catalog.refresh();
+    else if (nav.page === 'home') void home.update(homeInput(true));
+  };
+  useShortcuts({ store, focusSearch, goTo, back: walk(nav.back), forward: walk(nav.forward) });
+  const openList = (r: PlaylistRef) => { remember(); for (const k of [...scrolls.current.keys()]) if (k > nav.at) scrolls.current.delete(k); nav.openPlaylist(r); };
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className="flex h-full flex-col">
+        {(inTauri() || q.has('titlebar')) && <TitleBar />}
+        <SiteStyleSync />
+        <div className="flex min-h-0 flex-1">
+          <Sidebar page={nav.page} onGo={goTo} onSearch={focusSearch} />
+          <div className="relative isolate flex min-w-0 flex-1 flex-col bg-gradient-to-b from-content-top to-content-bottom">
+            <LiveBackdrop tint={tint} />
+            <TopBar
+              store={store} canBack={nav.canBack} canForward={nav.canForward} onBack={walk(nav.back)} onForward={walk(nav.forward)}
+              onReload={reload} onSearch={search} onUpload={() => void siteOpen('/upload')} inputRef={searchBox}
+            />
+            <main ref={main} className="relative z-[1] min-h-0 flex-1 overflow-y-auto" style={{ paddingBottom: view.hasTrack ? 144 : 0 }}>
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div key={`${nav.at}:${nav.page}:${nav.playlist?.id ?? ''}`} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }} onAnimationStart={() => restore(nav.at)}>
+                  {nav.playlist ? <PlaylistPage model={playlist} playlist={nav.playlist} player={store} view={view} onBack={walk(nav.back)} />
+                    : nav.page === 'settings' ? <Settings store={store} library={library} />
+                    : nav.page === 'library' ? <LibraryPage model={library} player={store} view={view} onOpenPlaylist={openList} />
+                    : nav.page === 'home' ? <HomePage home={home} library={library} catalog={catalog} player={store} view={view} waveformFor={waveformFor} onRefresh={() => void home.update(homeInput(true))} onOpenPlaylist={openList} />
+                    : nav.page === 'catalog' ? <CatalogPage model={catalog} player={store} view={view} onOpenPlaylist={openList} incoming={incoming} />
+                    : nav.page === 'history' ? <HistoryPage model={library} player={store} view={view} />
+                    : <Placeholder page={nav.page} />}
+                </motion.div>
+              </AnimatePresence>
+            </main>
+            <PlayerBar store={store} waveformFor={waveformFor} />
+          </div>
+        </div>
+      </div>
+    </MotionConfig>
+  );
+}

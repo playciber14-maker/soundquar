@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The app's own window",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-internal-toggle-maximize", "core:window:allow-close", "core:window:allow-start-dragging", "core:window:allow-is-maximized", "allow-site-eval", "allow-site-call", "allow-site-show", "allow-site-click", "allow-site-navigate", "allow-set-close-to-tray", "allow-media-update", "allow-discord-update", "allow-discord-config", "allow-site-style", "allow-custom-css-read", "allow-custom-css-write", "allow-reveal-file", "allow-api-log-set"]
+}

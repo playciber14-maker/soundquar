@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoundQuar</title>
+<style>
+  /* The start screen: the "hands + SoundQuar" animation plays once over black while the app loads underneath, then fades out.
+     A click or any key skips it. It is part of the page itself, so there is never an empty or white window. */
+  html, body { background: #000; }
+  #splash { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; background: #000; transition: opacity .45s ease; cursor: pointer; }
+  #splash.gone { opacity: 0; pointer-events: none; }
+  #splash video, #splash img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  @media (prefers-reduced-motion: reduce) { #splash { transition: none; } }
+</style>
+</head>
+<body>
+<div id="splash" role="status" aria-label="SoundQuar загружается">
+  <video src="/splash/hands_logo.mp4" poster="/splash/hands_logo_first.png" muted autoplay playsinline preload="auto"></video>
+</div>
+<script>
+  (function () {
+    var s = document.getElementById('splash'), v = s && s.querySelector('video');
+    if (!s) return;
+    var inApp = !!window.__TAURI_INTERNALS__ || /[?&]splash\b/.test(location.search);
+    var done = false;
+    function finish() {
+      if (done) return; done = true;
+      s.classList.add('gone');
+      try { v && v.pause(); } catch (e) {}
+      setTimeout(function () { s.remove(); }, 600);
+    }
+    window.__sqSplashDone = finish;
+    if (!inApp) { s.remove(); return; }             // previews in a browser start without it
+    v.addEventListener('ended', finish);
+    v.addEventListener('error', finish);
+    s.addEventListener('pointerdown', finish);
+    addEventListener('keydown', finish);
+    var p = v.play(); if (p && p.catch) p.catch(finish);
+    setTimeout(finish, 15000);                       // never stay longer than this, whatever the video does
+  })();
+</script>
+<div id="root"></div>
+<script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

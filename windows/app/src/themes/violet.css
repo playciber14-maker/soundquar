@@ -1,0 +1,70 @@
+/* SoundQuar "Violet": plum gradient, rounded cards, floating player.
+   Selectors were checked against the live soundcloud.com DOM. */
+
+:root { color-scheme: dark; }
+html, body.theme-dark {
+  background: linear-gradient(135deg, #2a1238 0%, #1a0d26 100%) fixed !important;
+}
+html, body { overflow-x: hidden !important; }
+body.theme-dark #content,
+body.theme-dark .l-container,
+body.theme-dark .l-content { background: transparent !important; }
+
+/* Thin violet scrollbars */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,.16); border-radius: 10px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.28); background-clip: padding-box; border: 2px solid transparent; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #1a0d26; }
+
+/* Rounded artwork cards */
+.playableTile__artwork, .playableTile__artworkLink, .playableTile__image,
+.playableTile__image .image, .playableTile__image .sc-artwork,
+.soundBadge__avatar .sc-artwork { border-radius: 16px !important; overflow: hidden; }
+.image__lightOutline::after { display: none !important; }
+.playableTile__artwork { box-shadow: 0 10px 28px rgba(0,0,0,.35); }
+
+/* Section titles: small, spaced capitals with a running 01, 02 ... counter */
+.l-content, .l-container { counter-reset: cumulus-section; }
+.mixedSelectionModule__titleText {
+  counter-increment: cumulus-section;
+  font-size: 13px !important; font-weight: 700 !important;
+  letter-spacing: .16em; text-transform: uppercase; color: #d9c9e8 !important;
+}
+.mixedSelectionModule__titleText::before {
+  content: counter(cumulus-section, decimal-leading-zero) "\00a0\00a0·\00a0\00a0";
+  color: #7a6388;
+}
+.modularHomeHeading__title { border-color: rgba(255,255,255,.08) !important; }
+
+/* Floating player (hidden while nothing is loaded, otherwise its top edge peeks out) */
+.playControls:has(.playbackSoundBadge:empty) { display: none !important; }
+#content, .l-content { padding-bottom: 120px; }
+.playControls {
+  left: 22px !important; right: 22px !important; bottom: 16px !important;
+  width: auto !important; height: auto !important;
+  background: transparent !important; border: 0 !important; box-shadow: none !important;
+}
+.playControls__inner {
+  height: 76px !important; border-radius: 28px !important;
+  background: rgba(46, 34, 58, .82) !important;
+  -webkit-backdrop-filter: blur(26px) saturate(1.35); backdrop-filter: blur(26px) saturate(1.35);
+  border: 1px solid rgba(255,255,255,.09) !important;
+  box-shadow: 0 18px 50px rgba(0,0,0,.45);
+}
+.playControls__elements { padding: 0 8px; }
+/* Player buttons: the site gives them grey rounded squares of different sizes; make them flat icons. */
+.playControls button, .playControls .sc-button {
+  background: transparent !important; border-color: transparent !important;
+  box-shadow: none !important; border-radius: 12px !important;
+}
+.playControls button:hover, .playControls .sc-button:hover { background: rgba(255,255,255,.09) !important; }
+/* Play / Pause: big round accent button (more specific than the rule above on purpose) */
+.playControls button.playControls__play {
+  width: 46px !important; height: 46px !important;
+  background: var(--cumulus-accent) !important; border-radius: 50% !important;
+  box-shadow: 0 6px 22px color-mix(in srgb, var(--cumulus-accent) 55%, transparent) !important;
+}
+.playControls button.playControls__play:hover { background: color-mix(in srgb, var(--cumulus-accent) 85%, white) !important; }
+.playControls button.playControls__play svg, .playControls button.playControls__play svg * { fill: #fff !important; }
+.playbackTimeline__progressBar { background-color: var(--cumulus-accent) !important; }
+.playbackTimeline__progressHandle { border-top-color: var(--cumulus-accent) !important; }

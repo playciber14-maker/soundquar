@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-site-click"
+description = "Enables the site_click command without any pre-configured scope."
+commands.allow = ["site_click"]
+
+[[permission]]
+identifier = "deny-site-click"
+description = "Denies the site_click command without any pre-configured scope."
+commands.deny = ["site_click"]

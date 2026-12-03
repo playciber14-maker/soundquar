@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SoundQuar",
+  "version": "0.6.1",
+  "identifier": "app.soundquar.win",
+  "build": { "frontendDist": "../app/dist", "beforeBuildCommand": "npm --prefix app run build" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      { "label": "main", "title": "SoundQuar", "width": 1180, "height": 780, "minWidth": 860, "minHeight": 560, "backgroundColor": "#120c19", "decorations": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required" }
+    ],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
+    "shortDescription": "SoundQuar: неофициальный клиент SoundCloud",
+    "windows": { "nsis": { "installMode": "currentUser", "languages": ["Russian", "English"], "installerIcon": "icons/icon.ico" } }
+  }
+}

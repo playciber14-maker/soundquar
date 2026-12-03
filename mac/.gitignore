@@ -1,0 +1,5 @@
+.build/
+build/
+tmp/*
+!tmp/plans/
+.DS_Store

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-site-style"
+description = "Enables the site_style command without any pre-configured scope."
+commands.allow = ["site_style"]
+
+[[permission]]
+identifier = "deny-site-style"
+description = "Denies the site_style command without any pre-configured scope."
+commands.deny = ["site_style"]

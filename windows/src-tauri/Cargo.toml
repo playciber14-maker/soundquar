@@ -1,0 +1,32 @@
+[package]
+name = "soundquar-win"
+version = "0.6.1"
+description = "SoundQuar for Windows"
+edition = "2021"
+
+[lib]
+name = "soundquar_win_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri-plugin-window-state = "2"
+tauri-plugin-single-instance = "2"
+
+# Real mouse clicks on the SoundCloud page go through the DevTools protocol of WebView2.
+# The versions must match the ones wry (inside Tauri) uses; checked with `cargo tree` after the first build.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging"] }
+souvlaki = "0.8"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

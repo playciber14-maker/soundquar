@@ -1,0 +1,32 @@
+/* SoundQuar "Готика" for soundcloud.com: black and white like the app's gothic preset.
+   The filter goes on the page content (#app) or, when logged in, on the frame SoundCloud draws its
+   pages in (the script marks <html> with .sq-v2 then). It is NOT put on <html> itself: a filter on
+   the root element made parts of the logged-in track page render black (2026-11-27).
+   The part after the @frames marker is applied inside SoundCloud's own frames. */
+
+:root { color-scheme: dark; }
+html, body, body.theme-dark { background-color: #000 !important; }
+html:not(.sq-v2) #app, iframe[class*="webiIframeV2"] { filter: grayscale(1) contrast(1.12) !important; }
+body.theme-dark #content, body.theme-dark .l-container, body.theme-dark .l-content { background: transparent !important; }
+
+/* faint halftone dots over the page, like a photocopy */
+html::after {
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 2147483646;
+  background-image: radial-gradient(rgba(255,255,255,.07) 0.9px, transparent 1.3px);
+  background-size: 7px 7px;
+}
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #3a3a3a; border-radius: 0; border: 2px solid #000; }
+::-webkit-scrollbar-thumb:hover { background: #6a6a6a; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #000; }
+.playableTile__artwork, .playableTile__image, .playableTile__image .image, .sc-artwork,
+.soundBadge__avatar .sc-artwork, .image { border-radius: 0 !important; }
+body { font-family: "Hoefler Text", "Times New Roman", serif !important; }
+h1, h2, h3, .mixedSelectionModule__titleText {
+  font-family: Menlo, monospace !important; text-transform: uppercase; letter-spacing: .14em;
+}
+
+/*@frames*/
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #3a3a3a; border-radius: 0; border: 2px solid #000; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #000; }

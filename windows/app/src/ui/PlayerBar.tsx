@@ -1,0 +1,139 @@
+import { memo, useRef, useState, useSyncExternalStore } from 'react';
+import { motion } from 'motion/react';
+import type { PlayerStore } from '../lib/store';
+import { useWaveform } from './useWaveform';
+import { formatTime, volumePercent } from '../lib/player';
+import { usePosition } from './usePosition';
+import { WaveBars } from './WaveBars';
+import { Cover } from './art';
+import { Sprite } from './ornaments';
+import { useDesign } from './design';
+import { siteOpen } from '../lib/tauri';
+import * as I from './icons';
+
+function useView(s: PlayerStore) { return useSyncExternalStore(s.subscribeView, s.getView); }
+
+const Time = memo(function Time({ s, side }: { s: PlayerStore; side: 'left' | 'right' }) {
+  const { pos, duration } = usePosition(s, 4);
+  return <span className={`font-label w-10 text-[10.5px] tabular-nums text-ink-3 select-none ${side === 'left' ? 'text-right' : 'text-left'}`}>{side === 'left' ? formatTime(pos) : formatTime(duration)}</span>;
+});
+
+/** Progress bar = seek bar. Click or drag; the seek is sent when the pointer is released. */
+const SeekBar = memo(function SeekBar({ s, bars }: { s: PlayerStore; bars: number[] }) {
+  const { pos, duration } = usePosition(s, 30);
+  const [drag, setDragState] = useState<number | null>(null);
+  const dragRef = useRef<number | null>(null);          // read by the handlers at once (state updates a moment later)
+  const setDrag = (v: number | null) => { dragRef.current = v; setDragState(v); };
+  const ref = useRef<HTMLDivElement>(null);
+  const frac = (e: React.PointerEvent) => {
+    const r = ref.current!.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+  };
+  const shown = drag ?? (duration > 0 ? pos / duration : 0);
+  return (
+    <div
+      ref={ref} role="slider" aria-label="Перемотка" aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(pos)}
+      tabIndex={0}
+      className={`group relative flex-1 cursor-pointer touch-none ${bars.length > 0 ? 'h-8' : 'h-4'}`}
+      onPointerDown={(e) => { if (duration <= 0) return; try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* no capture: the bar still works */ } setDrag(frac(e)); }}
+      onPointerMove={(e) => { if (dragRef.current !== null) setDrag(frac(e)); }}
+      onPointerUp={(e) => { if (dragRef.current !== null) { s.seek(frac(e)); setDrag(null); } }}
+      onKeyDown={(e) => {
+        if (duration <= 0) return;
+        if (e.key === 'ArrowRight') s.seek(Math.min(1, (pos + 5) / duration));
+        if (e.key === 'ArrowLeft') s.seek(Math.max(0, (pos - 5) / duration));
+      }}
+    >
+      {bars.length > 0 ? (
+        <WaveBars bars={bars} progress={shown} />
+      ) : (
+        <>
+          <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-fade/10 transition-[height] group-hover:h-1.5">
+            <div className="h-full rounded-full bg-accent" style={{ width: `${shown * 100}%` }} />
+          </div>
+          <div className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-ink opacity-0 shadow transition-opacity group-hover:opacity-100"
+               style={{ left: `${shown * 100}%` }} />
+        </>
+      )}
+    </div>
+  );
+});
+
+function IconBtn({ label, on, disabled, onClick, children }: { label: string; on?: boolean; disabled?: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <motion.button
+      type="button" aria-label={label} title={label} aria-pressed={on} disabled={disabled} onClick={onClick}
+      whileTap={{ scale: 0.9 }}
+      className={`sq-nav grid size-[34px] place-items-center rounded-full transition-colors disabled:opacity-35 ${on ? 'text-accent' : 'text-ink-2 hover:text-ink'} hover:bg-fade/5`}
+    >{children}</motion.button>
+  );
+}
+
+const pathOf = (u: string) => { try { return new URL(u).pathname; } catch { return '/'; } };
+
+/** The floating player panel at the bottom of the page (Mac: PlayerBar). Only while a track is loaded. */
+export function PlayerBar({ store: s, waveformFor }: { store: PlayerStore; waveformFor: (trackUrl: string) => Promise<number[]> }) {
+  const v = useView(s);
+  const { preset } = useDesign();
+  const t = v.track;
+  const bars = useWaveform(waveformFor, v.hasTrack ? t.url : null);
+  const shownVolume = v.muted ? 0 : volumePercent(v.volume);
+  return (
+    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex flex-col items-center gap-2 px-[22px] pb-4">
+      {v.notice && (
+        <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} role="status"
+          className="pointer-events-auto rounded-full border border-line bg-surface px-4 py-1.5 text-sm text-ink shadow-lg">{v.notice}</motion.div>
+      )}
+      {v.hasTrack && (
+        <motion.footer initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ type: 'spring', stiffness: 260, damping: 28 }}
+          className="sq-panel pointer-events-auto flex w-full max-w-[1040px] flex-col gap-2 px-[22px] py-3.5 shadow-[0_10px_24px_rgba(0,0,0,.45)]" style={{ minHeight: 122 }}>
+          <div className="flex items-center gap-4">
+            <Cover url={t.artwork || null} title={t.title} size="t200x200" live className="size-[52px] shrink-0 !rounded-lg" />
+            <div className={`w-[200px] min-w-0 transition-opacity ${v.skipping ? 'opacity-40' : ''}`}>
+              <div className="truncate text-[15px] font-semibold" style={{ fontFamily: 'var(--font-display)' }}>{t.title}</div>
+              <div className={`truncate text-xs text-ink-3 ${preset === 'gothic' ? 'font-label uppercase' : ''}`}>{t.artist}</div>
+            </div>
+            {t.canLike && (
+              <IconBtn label={t.liked ? 'Убрать из лайков' : 'Нравится'} on={t.liked} onClick={() => s.toggleLike()}>
+                {preset === 'cute' && t.liked ? <Sprite id="stitchedHeart" pixel={3} /> : <I.Heart size={18} fill={t.liked} />}
+              </IconBtn>
+            )}
+            <div className="min-w-1.5 flex-1" />
+            <div className="flex items-center gap-4">
+              <IconBtn label={v.shuffleWanted ? 'Перемешивание включено: выключить' : 'Играть вперемешку'} on={v.shuffleWanted} disabled={!t.canShuffle} onClick={() => s.setShuffle(!v.shuffleWanted)}>
+                <I.Shuffle size={17} />
+              </IconBtn>
+              <IconBtn label="Предыдущий" onClick={() => s.previous()}><I.Prev size={17} fill /></IconBtn>
+              <div className="sq-halo size-[46px]">
+                <motion.button
+                  type="button" aria-label={t.playing ? 'Пауза' : 'Играть'} onClick={() => s.togglePlay()}
+                  whileTap={{ scale: 0.92 }}
+                  className="sq-play grid size-full place-items-center"
+                >
+                  {t.playing ? <I.Pause size={20} /> : <I.Play size={20} fill />}
+                </motion.button>
+              </div>
+              <IconBtn label="Следующий" onClick={() => s.next()}><I.Next size={17} fill /></IconBtn>
+              <div className="size-[30px]" />
+            </div>
+            <div className="min-w-1.5 flex-1" />
+            <div className="flex w-[250px] items-center justify-end gap-1.5">
+              <IconBtn label={v.muted ? 'Включить звук' : 'Выключить звук'} onClick={() => s.toggleMute()}>
+                {v.muted || v.volume === 0 ? <I.VolumeOff size={16} /> : <I.Volume size={16} />}
+              </IconBtn>
+              <input type="range" min={0} max={100} value={shownVolume} aria-label="Громкость SoundQuar" title="Громкость SoundQuar"
+                onChange={(e) => s.setVolume(Number(e.target.value) / 100)} className="h-1 w-24 cursor-pointer accent-accent" />
+              <span className="font-label w-10 text-[11px] tabular-nums text-ink-2">{shownVolume}%</span>
+              <IconBtn label="Открыть трек на сайте" onClick={() => void siteOpen(pathOf(t.url))}><I.External size={15} /></IconBtn>
+            </div>
+          </div>
+          <div className="flex h-[30px] items-center gap-2.5">
+            <Time s={s} side="left" />
+            <SeekBar s={s} bars={bars} />
+            <Time s={s} side="right" />
+          </div>
+        </motion.footer>
+      )}
+    </div>
+  );
+}

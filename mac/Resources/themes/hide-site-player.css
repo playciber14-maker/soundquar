@@ -1,0 +1,13 @@
+/* SoundQuar has its own native player bar, so the site's player is hidden.
+   It keeps working in the background: the app reads it and presses its buttons.
+   It stays in place with its size (invisible and ignoring the mouse) so that the app can seek on its
+   progress bar and press its like button with a real click; only for that moment does bridge.js
+   add .sq-player-live to <html>, which lets the click reach it. */
+.playControls { opacity: 0 !important; }
+.playControls, .playControls * { pointer-events: none !important; }
+html.sq-player-live .playControls, html.sq-player-live .playControls * { pointer-events: auto !important; }
+#content, .l-content { padding-bottom: 110px !important; }
+/* Logged in, SoundCloud draws the page in a frame placed BELOW #app; padding here would push the whole
+   page down (the black band above the track hero, 2026-11-27). The room for the player bar goes into the
+   frame instead (see ThemeManager.stylesheets). */
+html.sq-v2 #content, html.sq-v2 .l-content { padding-bottom: 0 !important; }

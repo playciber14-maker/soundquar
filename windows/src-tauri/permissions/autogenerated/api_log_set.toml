@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-api-log-set"
+description = "Enables the api_log_set command without any pre-configured scope."
+commands.allow = ["api_log_set"]
+
+[[permission]]
+identifier = "deny-api-log-set"
+description = "Denies the api_log_set command without any pre-configured scope."
+commands.deny = ["api_log_set"]

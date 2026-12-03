@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoundQuar W0</title>
+<style>
+  :root { --bg: #1a0f22; --panel: #261832; --line: #3c2a4a; --text: #f6eefb; --muted: #a892b8; --accent: #ff5500; --ok: #4ade80; --bad: #f87171; --wait: #facc15; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 20px 40px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.lead { color: var(--muted); margin: 0 0 18px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 999px; padding: 9px 16px; font: inherit; font-weight: 600; cursor: pointer; }
+  button.ghost { background: transparent; border: 1px solid var(--line); color: var(--text); }
+  button:disabled { opacity: .45; cursor: default; }
+  input { flex: 1; min-width: 260px; background: #120a18; color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font: inherit; }
+  ol { margin: 0; padding-left: 0; list-style: none; }
+  li { display: grid; grid-template-columns: 28px 1fr; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+  li:first-child { border-top: 0; }
+  .mark { font-weight: 700; text-align: center; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .wait { color: var(--wait); } .idle { color: var(--muted); }
+  .note { color: var(--muted); font-size: 12.5px; }
+  textarea { width: 100%; height: 190px; background: #120a18; color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font: 12px/1.4 Consolas, monospace; }
+  #ask { display: none; margin-top: 10px; }
+</style>
+</head>
+<body>
+<main>
+  <a id="back-to-app" href="/" style="color:#a892b8;font-size:13px;text-decoration:none">← Вернуться в приложение</a>
+  <h1>SoundQuar для Windows: проверка W0</h1>
+  <p class="lead">Проверяет, что сайт SoundCloud в скрытом окне играет звук и слушается приложения. В отчёт попадают только числа и «да/нет», без названий треков и данных аккаунта.</p>
+
+  <div class="panel">
+    <div class="row">
+      <button id="show" class="ghost">Показать сайт (войти в аккаунт)</button>
+      <button id="hide" class="ghost">Спрятать сайт</button>
+    </div>
+    <p class="note">Сначала войди в SoundCloud в показанном окне сайта, потом спрячь его и запусти проверку.</p>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <input id="track" placeholder="Адрес любого трека на SoundCloud, например https://soundcloud.com/…/…">
+      <button id="run">Проверить</button>
+    </div>
+    <div id="ask" class="row">
+      <span>Слышишь звук из колонок или наушников?</span>
+      <button id="yes">Да</button><button id="no" class="ghost">Нет</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <ol id="checks"></ol>
+  </div>
+
+  <div class="panel">
+    <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
+      <strong>Отчёт</strong>
+      <button id="copy" class="ghost">Скопировать отчёт</button>
+    </div>
+    <textarea id="report" readonly></textarea>
+  </div>
+</main>
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const { listen } = window.__TAURI__.event;
+
+  const CHECKS = [
+    ['link', 'Сайт загрузился в скрытом окне и пишет приложению'],
+    ['draw', 'Сайт рисует, пока окно за краем экрана'],
+    ['api', 'Запрос к SoundCloud от твоего имени отвечает (нужен вход)'],
+    ['click', 'Настоящий клик нажимает Play на странице трека'],
+    ['sound', 'Звук идёт, пока окно сайта за краем экрана'],
+    ['state', 'Название и позиция трека приходят в приложение'],
+  ];
+  const state = {}, log = [];
+  const list = document.getElementById('checks');
+  CHECKS.forEach(([id, text]) => {
+    const li = document.createElement('li');
+    const mark = document.createElement('span'); mark.className = 'mark idle'; mark.id = 'm-' + id; mark.textContent = '·';
+    const body = document.createElement('span'); body.textContent = text;
+    const note = document.createElement('div'); note.className = 'note'; note.id = 'n-' + id;
+    body.appendChild(note); li.append(mark, body); list.appendChild(li);
+  });
+
+  function setCheck(id, result, note) {
+    state[id] = { result, note: note || '' };
+    const m = document.getElementById('m-' + id);
+    m.className = 'mark ' + (result === true ? 'ok' : result === false ? 'bad' : result === 'wait' ? 'wait' : 'idle');
+    m.textContent = result === true ? '✓' : result === false ? '✗' : result === 'wait' ? '…' : '·';
+    document.getElementById('n-' + id).textContent = note || '';
+    render();
+  }
+  function render() {
+    document.getElementById('report').value = JSON.stringify({
+      stage: 'W0', app: '0.0.5', ua: navigator.userAgent.replace(/\(.*?\)/, '(…)'),
+      checks: state, messages: log.slice(-40)
+    }, null, 1);
+  }
+
+  // Messages from the site page: kept as data (shown as text only).
+  const waiters = [];
+  listen('site-message', (e) => {
+    const m = e.payload || {};
+    log.push(Object.assign({ at: Math.round(performance.now()) }, m));
+    if (m.type === 'loaded' || m.type === 'report') {
+      if (!state.link || state.link.result !== true) setCheck('link', true, 'сообщения со страницы приходят');
+    }
+    if (m.type === 'tick' && m.player && m.player.hasTrack && m.player.position >= 0) {
+      setCheck('state', true, 'позиция ' + m.player.position + ' с из ' + m.player.duration + ' с');
+    }
+    for (let i = waiters.length - 1; i >= 0; i--) {
+      if (waiters[i].type === m.type) { waiters[i].resolve(m); waiters.splice(i, 1); }
+    }
+    render();
+  });
+  function waitFor(type, ms) {
+    return new Promise((resolve) => {
+      const w = { type, resolve };
+      waiters.push(w);
+      setTimeout(() => { const i = waiters.indexOf(w); if (i >= 0) { waiters.splice(i, 1); resolve(null); } }, ms);
+    });
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function call(name) { await invoke('site_eval', { call: name }); }
+
+  document.getElementById('show').onclick = () => invoke('site_show', { visible: true });
+  document.getElementById('hide').onclick = () => invoke('site_show', { visible: false });
+  document.getElementById('copy').onclick = async () => {
+    render();
+    try { await navigator.clipboard.writeText(document.getElementById('report').value); document.getElementById('copy').textContent = 'Скопировано'; }
+    catch (e) { document.getElementById('report').select(); }
+  };
+  document.getElementById('yes').onclick = () => { setCheck('sound', true, 'ты слышишь звук'); document.getElementById('ask').style.display = 'none'; };
+  document.getElementById('no').onclick = () => { setCheck('sound', false, 'звука не слышно'); document.getElementById('ask').style.display = 'none'; };
+
+  document.getElementById('run').onclick = async () => {
+    const run = document.getElementById('run');
+    run.disabled = true;
+    try {
+      await invoke('site_show', { visible: false });
+      await sleep(600);
+
+      // 1, 2: the page answers and draws while off screen
+      setCheck('link', 'wait'); setCheck('draw', 'wait');
+      await call('report');
+      const r = await waitFor('report', 6000);
+      if (!r) setCheck('link', false, 'страница не ответила за 6 с');
+      await call('frames');
+      const f = await waitFor('frames', 4000);
+      if (!f) setCheck('draw', false, 'нет ответа');
+      else setCheck('draw', f.perSecond >= 20 && f.visibility === 'visible',
+                    f.perSecond + ' кадров/с, страница считает себя: ' + f.visibility);
+
+      // 3: the user's data through the site's own session
+      setCheck('api', 'wait');
+      await call('api');
+      const a = await waitFor('api', 25000);
+      if (!a) setCheck('api', false, 'нет ответа за 25 с');
+      else if (a.ok && a.hasId) setCheck('api', true, 'ответ получен');
+      else setCheck('api', false, a.error === 'no_auth' ? 'сайт ещё не сделал ни одного запроса под твоим входом: войди и открой любую страницу' : 'ошибка: ' + (a.error || 'пустой ответ'));
+
+      // 4: a real click on the Play button of a track page
+      const url = document.getElementById('track').value.trim();
+      if (!url) { setCheck('click', false, 'не указан адрес трека'); return; }
+      setCheck('click', 'wait', 'открываю трек…');
+      await invoke('site_navigate', { url });
+      let target = null;
+      for (let i = 0; i < 10 && !(target && target.found); i++) {
+        await sleep(1500);
+        await call('findPlay');
+        target = await waitFor('play-target', 3000);
+      }
+      if (!target || !target.found) { setCheck('click', false, 'кнопка Play на странице не найдена (подробности в отчёте, сообщение play-target)'); return; }
+      setCheck('click', 'wait', 'кнопка найдена (' + target.how + ', ' + target.size + '), нажимаю…');
+      // The site may already be playing the track by itself when the page opens (seen on the first
+      // Windows test: the click then paused it). So the state is read BEFORE the click: a working click
+      // must change it. If it paused the track, a second click starts it again for the sound check.
+      const isPlaying = (r) => !!r && (r.player.state.indexOf('playing') >= 0 || r.audio.some((x) => !x.paused));
+      async function readReport() { await call('report'); return await waitFor('report', 5000); }
+      async function clickPlay() {
+        try { return await invoke('site_click', { x: target.x, y: target.y }); }
+        catch (e) { setCheck('click', false, 'клик не прошёл: ' + String(e).slice(0, 80)); return null; }
+      }
+      const before = await readReport();
+      const wasPlaying = isPlaying(before);
+      let answer = await clickPlay();
+      if (answer === null) return;
+      await sleep(3500);
+      let after = await readReport();
+      let playing = isPlaying(after);
+      if (playing === wasPlaying) {
+        setCheck('click', false, 'клик отправлен (' + answer + '), но состояние не изменилось: ' + (playing ? 'играет' : 'не играет'));
+      } else if (playing) {
+        setCheck('click', true, 'клик запустил трек (' + answer + ')');
+      } else {
+        // paused by our click: proves the click works; start it again
+        setCheck('click', 'wait', 'трек уже играл, клик поставил паузу; нажимаю ещё раз…');
+        answer = await clickPlay();
+        if (answer === null) return;
+        await sleep(3500);
+        after = await readReport();
+        playing = isPlaying(after);
+        setCheck('click', playing, playing ? 'клик ставит на паузу и запускает снова (' + answer + ')'
+                                           : 'первый клик поставил паузу, второй не запустил (' + answer + ')');
+      }
+
+      // 5: sound while off screen: does the audio clock move, and does the user hear it?
+      if (playing) {
+        setCheck('sound', 'wait', 'жду 6 с…');
+        const t0 = Math.max(...after.audio.map((x) => x.time), after.player.position);
+        await sleep(6000);
+        await call('report');
+        const later = await waitFor('report', 5000);
+        const t1 = later ? Math.max(...later.audio.map((x) => x.time), later.player.position) : t0;
+        setCheck('sound', 'wait', 'время звука прошло ' + (Math.round((t1 - t0) * 10) / 10) + ' с за 6 с. Ответь ниже, слышно ли.');
+        document.getElementById('ask').style.display = 'flex';
+      } else {
+        setCheck('sound', false, 'не проверить: трек не запустился');
+      }
+      if (!state.state || state.state.result !== true) setCheck('state', 'wait', 'жду сообщения о позиции…');
+    } finally {
+      run.disabled = false;
+      render();
+    }
+  };
+  render();
+</script>
+</body>
+</html>

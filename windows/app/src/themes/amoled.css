@@ -1,0 +1,6 @@
+/* SoundQuar: AMOLED black. Pure black surfaces on top of SoundCloud's own dark theme. */
+body.theme-dark,
+.theme-dark .queue,
+.theme-dark .frontMobileTeaser,
+.theme-dark .onSoundCloudTeaser { background-color: #000 !important; }
+.playControls__inner { background-color: #0a0a0a !important; }
