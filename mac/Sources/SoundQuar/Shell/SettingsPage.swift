@@ -16,6 +16,8 @@ struct SettingsPage: View {
     @State private var discordEnabled = Prefs.discordEnabled
     @State private var discordID = Prefs.discordClientID
     @State private var debugApi = ApiDebugLog.enabled
+    @State private var nativePlayback = Prefs.nativePlayback
+    @State private var continueAfterList = Prefs.continueAfterList
     @State private var dataCheck = ""
     @State private var checking = false
 
@@ -255,6 +257,18 @@ struct SettingsPage: View {
     private var advancedCard: some View {
         SettingsCard(title: "ДОПОЛНИТЕЛЬНО", symbol: "wrench.and.screwdriver", accent: accent) {
             VStack(alignment: .leading, spacing: 18) {
+                SettingRow(title: "Играть в приложении (бета)",
+                           detail: "Музыку играет само приложение, а не скрытый сайт. Действует со следующего запущенного трека. Лайк в плеере тоже ставится приложением, плейлисты, альбомы, миксы и чарты играет оно же. Если трек не удалось сыграть самому, он запустится через сайт.",
+                           accent: accent) {
+                    Toggle("", isOn: $nativePlayback)
+                        .onChange(of: nativePlayback) { _, v in Prefs.nativePlayback = v }
+                }
+                SettingRow(title: "Продолжать после конца списка",
+                           detail: "Когда список закончился, приложение, которое играет само, ставит похожие треки (как это делает сайт). Если выключить, воспроизведение остановится на последнем треке. Только для режима «Играть в приложении».",
+                           accent: accent) {
+                    Toggle("", isOn: $continueAfterList)
+                        .onChange(of: continueAfterList) { _, v in Prefs.continueAfterList = v }
+                }
                 SettingRow(title: "Журнал запросов API",
                            detail: "Для отладки. Записываются только пути запросов, названия параметров и полей ответа самого сайта. Значения, токены, cookies и заголовки не пишутся. Страница перезагрузится.",
                            accent: accent) {

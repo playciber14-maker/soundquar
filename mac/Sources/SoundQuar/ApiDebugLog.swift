@@ -33,7 +33,8 @@ final class ApiDebugLog: NSObject, WKScriptMessageHandler {
         let method = d["method"] as? String ?? "?"
         let path = d["path"] as? String ?? "?"
         let params = (d["params"] as? [String] ?? []).sorted()
-        let key = "\(method) \(path) \(params.joined(separator: ","))"
+        let bodyShape = d["bodyShape"] as? String
+        let key = "\(method) \(path) \(params.joined(separator: ",")) \(bodyShape ?? "")"
         guard seen.insert(key).inserted else { return }          // log each call shape once
 
         var line: [String: Any] = [
@@ -44,6 +45,7 @@ final class ApiDebugLog: NSObject, WKScriptMessageHandler {
             "status": d["status"] as? Int ?? 0,
         ]
         if let shape = d["shape"] as? String { line["shape"] = shape }
+        if let b = bodyShape { line["bodyShape"] = b }          // names and value types of a request body, no values
         guard let data = try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys]),
               var text = String(data: data, encoding: .utf8) else { return }
         text += "\n"

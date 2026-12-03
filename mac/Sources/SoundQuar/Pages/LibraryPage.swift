@@ -45,6 +45,10 @@ struct LibraryPage: View {
     }
 
     private func play(_ url: URL?) { player.play(url) { nav.openURL($0) } }
+    /// A whole playlist, album, mix or chart (the app's own player when it is on, the site's player otherwise).
+    private func playPlaylist(_ r: PlaylistRef) { player.playPlaylist(r) { nav.openURL($0) } }
+    /// Plays `t` and then the rest of `list` (the app's own player; the site's player when that is off).
+    private func play(_ t: Track, in list: [Track]) { player.play(t, in: list) { nav.openURL($0) } }
     private func isPlaying(_ t: Track) -> Bool {
         player.state.hasTrack && (t.permalinkURL.map { u in player.state.trackURL.map { NavigationModel.samePage(u, $0) } ?? false } ?? false)
     }
@@ -86,7 +90,8 @@ struct LibraryPage: View {
                 VStack(alignment: .trailing, spacing: 10) {
                     if model.state == .ready, model.randomLikedTrack() != nil {
                         ActionButton(title: "Играть твой звук", symbol: "shuffle", accent: accent) {
-                            play(model.randomLikedTrack()?.permalinkURL)
+                            if Prefs.nativePlayback, let t = model.randomLikedTrack() { play(t, in: model.likedPool) }
+                            else { play(model.randomLikedTrack()?.permalinkURL) }
                         }
                     }
                     HStack(spacing: 6) {
@@ -211,14 +216,14 @@ struct LibraryPage: View {
 
     private func trackGrid(_ tracks: [Track]) -> some View {
         LazyVGrid(columns: grid, spacing: 24) {
-            ForEach(tracks) { t in TrackCard(track: t, accent: accent, size: 170) { play(t.permalinkURL) } }
+            ForEach(tracks) { t in TrackCard(track: t, accent: accent, size: 170) { play(t, in: tracks) } }
         }
     }
 
     private func playlistGrid(_ items: [PlaylistItem]) -> some View {
         LazyVGrid(columns: grid, spacing: 24) {
             ForEach(items) { p in PlaylistCard(item: p, accent: accent, size: 170, onOpen: { nav.openPlaylist(PlaylistRef(p)) },
-                                                  onPlay: { play(p.permalinkURL) }) }
+                                                  onPlay: { playPlaylist(PlaylistRef(p)) }) }
         }
     }
 
@@ -232,7 +237,7 @@ struct LibraryPage: View {
                     PresetSectionTitle(title: "Недавнее")
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 18) {
-                            ForEach(model.recent) { t in TrackCard(track: t, accent: accent, size: 170) { play(t.permalinkURL) } }
+                            ForEach(model.recent) { t in TrackCard(track: t, accent: accent, size: 170) { play(t, in: model.recent) } }
                         }
                         .padding(.vertical, 4)
                     }
@@ -260,7 +265,7 @@ struct LibraryPage: View {
                         VStack(alignment: .leading, spacing: 10) {
                             HeroCover(url: Artwork.sized(first.artworkURL ?? first.artistAvatarURL, "t500x500"), accent: accent)
                                 .frame(width: 240, height: 240)
-                                .onTapGesture { play(first.permalinkURL) }
+                                .onTapGesture { play(first, in: model.fresh) }
                             Text(first.title).font(.sqDisplay(18, .bold)).foregroundStyle(Palette.textPrimary).lineLimit(2)
                                 .frame(width: 240, alignment: .leading)
                             Text("\(first.artist) · \(FreshFeed.age(first.releaseDate(now: now), now: now))")
@@ -269,7 +274,7 @@ struct LibraryPage: View {
                     }
                     VStack(spacing: 2) {
                         ForEach(Array(model.fresh.dropFirst().prefix(7))) { t in
-                            TrackRow(track: t, trailing: FreshFeed.age(t.releaseDate(now: now), now: now), playing: isPlaying(t)) { play(t.permalinkURL) }
+                            TrackRow(track: t, trailing: FreshFeed.age(t.releaseDate(now: now), now: now), playing: isPlaying(t)) { play(t, in: model.fresh) }
                         }
                     }
                     .padding(10)

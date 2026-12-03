@@ -66,6 +66,8 @@ struct HomePage: View {
     }
 
     private func play(_ url: URL?) { player.play(url) { nav.openURL($0) } }
+    /// Plays `t` and then the rest of `list` (the app's own player; the site's player when that is off).
+    private func play(_ t: Track, in list: [Track]) { player.play(t, in: list) { nav.openURL($0) } }
 
     private func samePath(_ a: URL?, _ b: URL?) -> Bool {
         guard let a, let b else { return false }
@@ -190,7 +192,8 @@ struct HomePage: View {
                 }
                 HStack(spacing: 14) {
                     ActionButton(title: "Плыть по течению", symbol: "play.fill", accent: accent) {
-                        if let mix = model.mix { play(mix.permalinkURL) } else if let t { play(t.permalinkURL) }
+                        if Prefs.nativePlayback, let first = model.mixTracks.first { play(first, in: model.mixTracks) }
+                        else if let mix = model.mix { play(mix.permalinkURL) } else if let t { play(t.permalinkURL) }
                     }
                     .disabled(model.mix == nil && t == nil)
                     ClockLabel(clock: player.clock, live: live, staticDuration: staticDuration)
@@ -219,7 +222,7 @@ struct HomePage: View {
                 let size = max(120, (g.size.width - 5 * 18) / 6)
                 HStack(alignment: .top, spacing: 18) {
                     ForEach(continueTracks) { t in
-                        TrackCard(track: t, accent: accent, size: size) { play(t.permalinkURL) }
+                        TrackCard(track: t, accent: accent, size: size) { play(t, in: continueTracks) }
                     }
                 }
             }
@@ -242,7 +245,7 @@ struct HomePage: View {
                 }
                 ForEach(Array(waveTracks.enumerated()), id: \.element.id) { i, t in
                     TrackRow(track: t, lead: String(format: "%02d", i + 1), trailing: Clock.format(t.durationMs / 1000),
-                             playing: isPlaying(t)) { play(t.permalinkURL) }
+                             playing: isPlaying(t)) { play(t, in: waveTracks) }
                 }
                 if let second = model.secondMix {
                     Button { nav.openPlaylist(PlaylistRef(second)) } label: {
@@ -267,7 +270,7 @@ struct HomePage: View {
                 }
                 ForEach(library.topArtists.prefix(8)) { a in
                     FavoriteRow(artist: a, track: model.favoriteFresh[a.id], playing: model.favoriteFresh[a.id].map(isPlaying) ?? false) {
-                        if let t = model.favoriteFresh[a.id] { play(t.permalinkURL) }
+                        if let t = model.favoriteFresh[a.id] { play(t, in: library.topArtists.prefix(8).compactMap { model.favoriteFresh[$0.id] }) }
                     }
                 }
             }
@@ -292,7 +295,7 @@ struct HomePage: View {
                 }
                 ForEach(Array(library.fresh.prefix(6))) { t in
                     TrackRow(track: t, lead: t.releaseDate().map { Self.shortDate.string(from: $0) },
-                             trailing: Clock.format(t.durationMs / 1000), playing: isPlaying(t)) { play(t.permalinkURL) }
+                             trailing: Clock.format(t.durationMs / 1000), playing: isPlaying(t)) { play(t, in: library.fresh) }
                 }
             }
             .padding(12)
@@ -308,7 +311,7 @@ struct HomePage: View {
                     Text("Ищу в чартах твоих жанров…").font(.sq(13)).foregroundStyle(Palette.textMuted).padding(16)
                 }
                 ForEach(Array(model.deeper.prefix(6))) { t in
-                    TrackRow(track: t, trailing: "\(Compact.format(t.playbackCount)) ▶", playing: isPlaying(t)) { play(t.permalinkURL) }
+                    TrackRow(track: t, trailing: "\(Compact.format(t.playbackCount)) ▶", playing: isPlaying(t)) { play(t, in: model.deeper) }
                 }
             }
             .padding(12)

@@ -45,7 +45,7 @@ struct HistoryPage: View {
                                         TrackRow(track: e.track, lead: Self.time.string(from: e.playedAt),
                                                  trailing: [e.track.genre, Clock.format(e.track.durationMs / 1000)].compactMap { $0 }.joined(separator: "  ·  "),
                                                  playing: isPlaying(e.track)) {
-                                            player.play(e.track.permalinkURL) { nav.openURL($0) }
+                                            player.play(e.track, in: library.history.map(\.track)) { nav.openURL($0) }
                                         }
                                     }
                                 }

@@ -82,6 +82,16 @@ final class SCApi {
         return json
     }
 
+    /// Tells SoundCloud that track `id` was played (the site's own player does this when a track starts), so the
+    /// listening history and "continue listening" stay right while the app plays by itself. Failures are only logged.
+    func reportPlay(trackId id: Int) async {
+        guard let webView else { return }
+        let result = try? await webView.callAsyncJavaScript(
+            "return window.__sqRecordPlay ? await window.__sqRecordPlay(id) : 'no_bridge';",
+            arguments: ["id": id], in: nil, contentWorld: .page)
+        if (result as? String) != "ok" { NSLog("[SoundQuar] play report failed: %@", String((result as? String) ?? "no_result").prefix(80) as CVarArg) }
+    }
+
     /// Follows `next_href` pages and returns up to `maxItems` raw items of `collection`.
     func collect(_ path: String, pageSize: Int = 50, maxItems: Int = 500) async throws -> [[String: Any]] {
         var items: [[String: Any]] = []
@@ -120,6 +130,46 @@ final class SCApi {
         }
     }
 
+    /// The ids of every liked track, following `next_href` until an empty page (one page held all 92 in step N0).
+    func likedTrackIds() async throws -> Set<Int> {
+        var ids = Set<Int>()
+        var next: String? = "/me/track_likes/ids?limit=5000&linked_partitioning=1"
+        var pages = 0
+        while let url = next, pages < 40 {
+            pages += 1
+            guard let page = try await get(url) as? [String: Any] else { throw ApiError.badResponse }
+            let (got, more) = Self.parseLikedIds(page)
+            ids.formUnion(got)
+            next = got.isEmpty ? nil : more
+        }
+        return ids
+    }
+
+    /// A page of `/me/track_likes/ids`: `{collection: [number], next_href}`.
+    nonisolated static func parseLikedIds(_ page: [String: Any]) -> (ids: [Int], next: String?) {
+        ((page["collection"] as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.intValue }, page["next_href"] as? String)
+    }
+
+    /// Likes (`on`) or unlikes a track of the user's own account: `PUT` / `DELETE /users/{me}/track_likes/{id}`, sent by the page
+    /// (api-bridge.js `__sqLike`, which accepts only numbers). Throws when the site refuses.
+    func setLike(trackId: Int, on: Bool) async throws {
+        guard let webView else { throw ApiError.webViewMissing }
+        let me = try await myUserId()
+        let result = try await webView.callAsyncJavaScript(
+            "return window.__sqLike ? await window.__sqLike(userId, id, on) : 'no_bridge';",
+            arguments: ["userId": me, "id": trackId, "on": on], in: nil, contentWorld: .page)
+        try Self.checkLikeResult(result as? String)
+    }
+
+    /// "ok" is success; anything else is the bridge's error JSON (`{"__sqError": "http_403"}`) or a bare word.
+    nonisolated static func checkLikeResult(_ text: String?) throws {
+        guard let text else { throw ApiError.badResponse }
+        if text == "ok" { return }
+        if let data = text.data(using: .utf8), let d = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let code = d["__sqError"] as? String { throw code == "no_auth" ? ApiError.notReady : ApiError.http(code) }
+        throw ApiError.http(String(text.prefix(40)))
+    }
+
     func playHistory(maxItems: Int = 500) async throws -> [HistoryEntry] {
         let raw = try await collect("/me/play-history/tracks", maxItems: maxItems)
         return raw.compactMap { item in
@@ -149,6 +199,33 @@ final class SCApi {
             for t in (raw as? [[String: Any]] ?? []).compactMap(Track.init(json:)) { byId[t.id] = t }
         }
         return ids.compactMap { byId[$0] }
+    }
+
+    /// The api-v2 path of a playlist: a user's playlist or album by its number, a SoundCloud-made one (mix, chart) by its urn.
+    nonisolated static func playlistPath(_ r: PlaylistRef) -> String {
+        r.isSystem
+            ? "/system-playlists/" + (r.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? r.id)
+            : "/playlists/\(r.id)"
+    }
+
+    /// The tracks of a whole playlist, handed over in batches as they arrive (see PlaylistLoader). Throws when the playlist
+    /// itself or a later batch cannot be read; what was handed over before stays valid.
+    func playlistTracks(_ ref: PlaylistRef, onBatch: @MainActor ([Track]) -> Bool) async throws {
+        guard let json = try await get(Self.playlistPath(ref)) as? [String: Any] else { throw ApiError.badResponse }
+        try await PlaylistLoader.run(json: json, fetch: { try await self.tracks(ids: $0) }, onBatch: onBatch)
+    }
+
+    /// What the site plays after a track when nothing else is queued: `GET /tracks/{id}/related` (full tracks, about 45;
+    /// the site sends `user_id` too, it also works without). Checked in step N0 (2026-12-04).
+    func relatedTracks(id: Int, limit: Int = 50) async throws -> [Track] {
+        var path = "/tracks/\(id)/related?limit=\(limit)&linked_partitioning=1&offset=0"
+        if let me = try? await myUserId() { path += "&user_id=\(me)" }
+        return Self.parseRelated(try await get(path))
+    }
+
+    /// The tracks of a `related` answer (`{collection: [track, ...]}`); an item without id or title (a bare stub) is skipped.
+    nonisolated static func parseRelated(_ raw: Any?) -> [Track] {
+        ((raw as? [String: Any])?["collection"] as? [[String: Any]] ?? []).compactMap(Track.init(json:)).filter { !$0.title.isEmpty }
     }
 
     enum SearchKind: String, CaseIterable { case tracks, playlists, albums, users }

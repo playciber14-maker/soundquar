@@ -181,12 +181,21 @@ struct PlaylistPage: View {
     /// From the playlist's own track list on the site (the rest follows in order); if that row cannot be
     /// started, the track alone, opened inside the playlist.
     private func playRow(_ t: Track) {
+        if Prefs.nativePlayback {
+            if let ref = model.ref, !model.isComplete { player.playPlaylist(ref, start: t, loaded: model.tracks) { nav.openURL($0) } }
+            else { player.play(t, in: model.tracks) { nav.openURL($0) } }      // the whole list is here
+            return
+        }
         let single = model.playURL(for: t)
         guard let row = model.rowURL(for: t) else { player.play(single) { nav.openURL($0) }; return }
         player.play(row) { _ in player.play(single) { nav.openURL($0) } }
     }
 
     private func playAll() {
+        if Prefs.nativePlayback {
+            if model.isComplete, let first = model.tracks.first { player.play(first, in: model.tracks) { nav.openURL($0) }; return }
+            if let ref = model.ref { player.playPlaylist(ref) { nav.openURL($0) }; return }      // still loading: the rest joins as it arrives
+        }
         player.play(model.ref?.permalinkURL) { nav.openURL($0) }
     }
 }

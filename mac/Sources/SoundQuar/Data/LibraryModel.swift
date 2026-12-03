@@ -42,7 +42,7 @@ final class LibraryModel: ObservableObject {
 
     private let api: SCApi
     private var loading = false
-    private var likedPool: [Track] = []
+    private(set) var likedPool: [Track] = []
     private var triedDisk = false
 
     static let cacheName = "library"
@@ -92,6 +92,20 @@ final class LibraryModel: ObservableObject {
     private var cachedUserId: Int?
 
     /// A soundcloud.com track address -> the track (for the Home page's "flow" card).
+    /// A like or unlike made in the app's own player: the Likes shelf and the count follow at once (the next refresh confirms).
+    func noteLike(_ t: Track, on: Bool) {
+        let had = likedPool.contains { $0.id == t.id }
+        if on, !had {
+            likedPool.insert(t, at: 0)
+            liked = Array(([t] + liked.filter { $0.id != t.id }).prefix(20))
+            likedCount += 1
+        } else if !on, had {
+            likedPool.removeAll { $0.id == t.id }
+            liked.removeAll { $0.id == t.id }
+            likedCount = max(0, likedCount - 1)
+        }
+    }
+
     func resolve(_ url: URL) async throws -> Track? { try await api.resolveTrack(url) }
 
     /// A random liked track (the site's autoplay then continues with similar music).

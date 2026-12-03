@@ -29,11 +29,33 @@
         }).join('+');
       } catch (e) { return null; }
     }
-    function report(method, u, status, text, op) {
+    // Request body of a REST call: only the NAMES of its keys and the TYPE of each value, never the values.
+    function bodyShape(body) {
+      try {
+        var b = typeof body === 'string' ? JSON.parse(body) : null;
+        if (b === null || typeof b !== 'object') return null;
+        if (Array.isArray(b)) b = b[0];
+        if (b === null || typeof b !== 'object') return null;
+        return shape(b, 2);
+      } catch (e) { return null; }
+    }
+    function report(method, u, status, text, op, reqShape) {
       var m = { method: method, host: u.hostname, path: scrub(u.pathname) + (op ? '#' + op : ''), status: status,
                 params: Array.from(u.searchParams.keys()).filter(function (k) { return k !== 'client_id'; }) };
+      if (reqShape) m.bodyShape = JSON.stringify(reqShape).slice(0, 600);
       try { m.shape = JSON.stringify(shape(JSON.parse(text), 4)).slice(0, 6000); } catch (e) {}
       send(m);
+    }
+    // Beacons (navigator.sendBeacon) are fire-and-forget POSTs: log their path and body key names too.
+    if (navigator.sendBeacon) {
+      var ob = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = function (url, data) {
+        try {
+          var u = new URL(url, location.href);
+          if (isApi(u)) report('BEACON', u, 0, '', null, typeof data === 'string' ? bodyShape(data) : { kind: typeof data });
+        } catch (e) {}
+        return ob(url, data);
+      };
     }
     var of = window.fetch;
     window.fetch = function (input, init) {
@@ -44,7 +66,8 @@
         if (isApi(u)) {
           var method = (init && init.method) || (input && input.method) || 'GET';
           var op = /^graph/.test(u.hostname) ? gqlInfo(init && init.body) : null;
-          p.then(function (res) { res.clone().text().then(function (t) { report(method, u, res.status, t, op); }); }).catch(function () {});
+          var rs = /^api/.test(u.hostname) && !/^get$/i.test(method) ? bodyShape(init && init.body) : null;
+          p.then(function (res) { res.clone().text().then(function (t) { report(method, u, res.status, t, op, rs); }); }).catch(function () {});
         }
       } catch (e) {}
       return p;
@@ -57,7 +80,7 @@
           this.__sqGraph = /^graph/.test(u.hostname);
           this.addEventListener('loadend', function () {
             var t = ''; try { t = this.responseType === '' || this.responseType === 'text' ? this.responseText : ''; } catch (e) {}
-            report(method, u, this.status, t, this.__sqOp);
+            report(method, u, this.status, t, this.__sqOp, /^get$/i.test(method) ? null : this.__sqBody);
           });
         }
       } catch (e) {}
@@ -65,7 +88,7 @@
     };
     var os = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.send = function (body) {
-      try { if (this.__sqGraph) this.__sqOp = gqlInfo(body); } catch (e) {}
+      try { if (this.__sqGraph) this.__sqOp = gqlInfo(body); else this.__sqBody = bodyShape(body); } catch (e) {}
       return os.apply(this, arguments);
     };
   })();

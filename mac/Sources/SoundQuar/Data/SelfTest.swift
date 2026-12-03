@@ -533,6 +533,13 @@ enum SelfTest {
         check(SidebarView.railWidth < SidebarView.openWidth, "sidebar: rail narrower than the slid-out menu")
 
         // --- A cover view given another address (the player bar on a track change) shows the new picture
+        MainActor.assumeIsolated { nativePlayerCheck() }
+        streamPickCheck()
+        playQueueCheck()
+        MainActor.assumeIsolated { nativePlaybackCheck() }
+        MainActor.assumeIsolated { playlistLoaderCheck() }
+        MainActor.assumeIsolated { playerReliabilityCheck() }
+        MainActor.assumeIsolated { likeCheck() }
         MainActor.assumeIsolated { coverSwitchCheck() }
         MainActor.assumeIsolated { shuffleBridgeCheck() }
         MainActor.assumeIsolated { playlistRowCheck() }
@@ -623,6 +630,669 @@ enum SelfTest {
         let clicked = js("window.__clicked") as? String ?? ""
         check(clicked == "t25", "row: the 25th track's own Play button is pressed after loading more rows (\(clicked))")
         _ = js("try { sessionStorage.clear() } catch (e) {}")
+    }
+
+    // MARK: Reliability of the own player (step N4)
+
+    @MainActor private static func playerReliabilityCheck() {
+        struct Boom: Error {}
+        let fast = RetryPolicy(delays: [0.01, 0.01, 0.01])
+        let long = toneFile(seconds: 3.0, name: "rel-long")
+        defer { try? FileManager.default.removeItem(at: long) }
+
+        // errors that retrying cannot fix fail at once; others still use the whole ladder
+        for (label, err, expected) in [("preview only", StreamError.previewOnly as Error, 1), ("no media", StreamError.noMedia, 1),
+                                       ("no playable format", StreamError.noPlayableFormat, 1), ("bad address", StreamError.badAddress, 4),
+                                       ("http 404", SCApi.ApiError.http("http_404"), 1), ("http 403", SCApi.ApiError.http("http_403"), 1),
+                                       ("http 500", SCApi.ApiError.http("http_500"), 4), ("network", Boom(), 4)] {
+            let pl = NativePlayer(policy: fast); pl.setVolume(0)
+            var calls = 0
+            pl.load { calls += 1; throw err }
+            pump(6) { if case .failed = pl.status { return true }; return false }
+            var failed = false
+            if case .failed = pl.status { failed = true }
+            check(failed && calls == expected, "reliability: \(label) asks \(expected)x then fails (asked \(calls), \(pl.status))")
+            pl.stop()
+        }
+        // nothing starts in time: failed (the caller hands the track to the site), not a silent hang
+        do {
+            let pl = NativePlayer(policy: RetryPolicy(delays: [0.01], startTimeout: 0.4)); pl.setVolume(0)
+            pl.load { try? await Task.sleep(nanoseconds: 3_000_000_000); return long }
+            pump(2) { if case .failed = pl.status { return true }; return false }
+            var failed = false
+            if case .failed(let why) = pl.status { failed = why.contains("не начал") }
+            check(failed, "reliability: a track that never starts fails after the start timeout (\(pl.status))")
+            pl.stop()
+            let ok = NativePlayer(policy: RetryPolicy(delays: [0.01], startTimeout: 0.6)); ok.setVolume(0)
+            ok.load { long }
+            pump(2) { ok.status == .playing }
+            pump(1) { false }
+            check(ok.status == .playing, "reliability: a track that starts in time is not cut by the timeout (\(ok.status))")
+            ok.stop()
+        }
+        // a long pause asks for a fresh address; a short one does not
+        do {
+            var clock = Date(timeIntervalSince1970: 5000), calls = 0
+            let pl = NativePlayer(policy: RetryPolicy(delays: [0.01], staleAfter: 600), now: { clock }); pl.setVolume(0)
+            pl.load { calls += 1; return long }
+            pump(6) { pl.status == .playing && pl.position > 0.6 }
+            pl.pause()
+            let at = pl.position
+            clock = clock.addingTimeInterval(30)
+            pl.play()
+            pump(1) { false }
+            check(calls == 1 && pl.status == .playing, "reliability: a short pause continues with the same address (\(calls))")
+            pl.pause()
+            let at2 = pl.position
+            clock = clock.addingTimeInterval(700)
+            pl.play()
+            pump(6) { calls == 2 && pl.status == .playing }
+            check(calls == 2 && pl.status == .playing && pl.position >= at2 - 0.2 && at2 >= at, "reliability: a long pause asks for a fresh address and goes on from the same place (calls \(calls), \(pl.position) vs \(at2))")
+            pl.stop()
+        }
+        // a stream that breaks or stalls is loaded again from where it stood, at most 3 times in a row
+        do {
+            var calls = 0
+            let pl = NativePlayer(policy: fast); pl.setVolume(0)
+            pl.load { calls += 1; return long }
+            pump(6) { pl.status == .playing && pl.position > 0.5 }
+            let before = pl.position
+            pl.recoverFromStall()
+            check(pl.status == .loading, "reliability: a stalled stream goes back to loading (\(pl.status))")
+            pump(2) { calls == 2 }
+            check(calls == 2, "reliability: a stalled stream is asked for again (\(calls))")
+            pump(6) { pl.status == .playing }
+            check(pl.status == .playing && pl.position >= before - 0.3, "reliability: and goes on from the same place (\(pl.position) vs \(before))")
+            for _ in 0..<2 { pl.recoverFromStall(); pump(6) { pl.status == .playing } }
+            check(calls == 4, "reliability: three recoveries in a row (\(calls))")
+            pl.recoverFromStall()
+            var failed = false
+            if case .failed = pl.status { failed = true }
+            check(failed && calls == 4, "reliability: the fourth gives up (\(pl.status))")
+            pl.stop()
+        }
+    }
+
+    // MARK: Likes in the own player (step N3)
+
+    @MainActor private static func likeCheck() {
+        struct Boom: Error {}
+        let a = track(nil, id: 1), b = track(nil, id: 2)
+
+        // pure parts
+        let page = SCApi.parseLikedIds(["collection": [5, 6, "x", 7], "next_href": "https://api-v2.soundcloud.com/x"])
+        check(page.ids == [5, 6, 7] && page.next != nil && SCApi.parseLikedIds([:]).ids.isEmpty && SCApi.parseLikedIds(["collection": [1], "next_href": NSNull()]).next == nil,
+              "like: ids page parsed")
+        check((try? SCApi.checkLikeResult("ok")) != nil, "like: ok is success")
+        var codes: [String] = []
+        for r in [#"{"__sqError":"http_403"}"#, #"{"__sqError":"bad_id"}"#, "no_bridge", ""] as [String?] + [nil] {
+            do { try SCApi.checkLikeResult(r) } catch { codes.append(String(describing: error)) }
+        }
+        check(codes.count == 5 && codes[0].contains("http_403") && codes[1].contains("bad_id"), "like: refusals are errors (\(codes))")
+
+        // LikeStore: read once, refresh when old, a failed re-read keeps the old list, one read for parallel questions
+        do {
+            var fetches = 0, fail = false, clock = Date(timeIntervalSince1970: 1000)
+            let store = LikeStore(maxAge: 120, now: { clock }, fetch: { fetches += 1; if fail { throw Boom() }; return [1, 3] })
+            var r1: Bool?, r2: Bool?, r3: Bool?, done = 0
+            Task { @MainActor in r1 = await store.isLiked(1); done += 1 }
+            Task { @MainActor in r2 = await store.isLiked(2); done += 1 }
+            pump(2) { done == 2 }
+            check(r1 == true && r2 == false && fetches == 1, "like store: read once for parallel questions (\(String(describing: r1)), \(String(describing: r2)), \(fetches))")
+            store.set(2, on: true); store.set(1, on: false)
+            Task { @MainActor in r3 = await store.isLiked(2); done += 1 }
+            pump(1) { done == 3 }
+            check(r3 == true && fetches == 1, "like store: a like made here is known at once")
+            clock = clock.addingTimeInterval(200); fail = true
+            var r4: Bool?
+            Task { @MainActor in r4 = await store.isLiked(3); done += 1 }
+            pump(1) { done == 4 }
+            check(fetches == 2 && r4 == true, "like store: old list is read again; a failed read keeps the old one (\(fetches))")
+            let none = LikeStore(fetch: { throw Boom() })
+            var r5: Bool? = true, d5 = false
+            Task { @MainActor in r5 = await none.isLiked(1); d5 = true }
+            pump(1) { d5 }
+            check(d5 && r5 == nil, "like store: unknown when the first read fails")
+        }
+        // the player's heart: shows the account's state, flips at once, writes, goes back and tells on failure, ignores double presses
+        do {
+            let short = toneFile(seconds: 3.0, name: "lk-long")
+            defer { try? FileManager.default.removeItem(at: short) }
+            var written: [(Int, Bool)] = [], notices: [String] = [], fail = false, gate = false
+            let backend = LikeBackend(isLiked: { $0 == 1 ? true : false },
+                                      set: { t, on in
+                                          written.append((t.id, on))
+                                          while !gate { try? await Task.sleep(nanoseconds: 20_000_000) }
+                                          if fail { throw Boom() }
+                                      })
+            let pb = NativePlayback(policy: RetryPolicy(delays: [0.01, 0.01, 0.01]), resolve: { _ in short }, report: { _ in }, likes: backend)
+            pb.setVolume(0)
+            pb.onNotice = { notices.append($0) }
+            pb.start(a, in: [a, b], shuffle: false)
+            check(pb.state.canLike, "like: the heart is available")
+            pump(1) { pb.state.liked }
+            check(pb.state.liked, "like: a liked track shows a full heart")
+            pb.toggleLike()
+            check(!pb.state.liked, "like: unliking flips at once")
+            pump(0.5) { written.count == 1 }
+            check(written.count == 1, "like: unliking writes (\(written.count))")
+            pb.toggleLike()
+            pump(0.3) { false }
+            check(!pb.state.liked && written.count == 1, "like: a second press while the first is on its way is ignored (\(written.count))")
+            gate = true; pump(0.5) { false }
+            check(!pb.state.liked && notices.isEmpty && written.first?.0 == 1 && written.first?.1 == false, "like: success keeps the new state")
+            // failure: back to the old state with a message
+            fail = true
+            pb.toggleLike()
+            check(pb.state.liked, "like: liking flips at once")
+            pump(0.5) { written.count == 2 }
+            check(written.count == 2, "like: liking writes (\(written.count))")
+            pump(1) { !notices.isEmpty }
+            check(!pb.state.liked && notices == ["Не удалось поставить лайк."], "like: a refused like goes back and says so (\(notices))")
+            // next track: its own state is read
+            fail = false
+            pb.next()
+            pump(1) { pb.state.title == "t2" }
+            check(pb.state.title == "t2" && !pb.state.liked, "like: the next track shows its own state")
+            pb.deactivate()
+        }
+        // without a backend there is no heart
+        do {
+            let short = toneFile(seconds: 0.5, name: "lk-none")
+            defer { try? FileManager.default.removeItem(at: short) }
+            let pb = NativePlayback(resolve: { _ in short }, report: { _ in })
+            pb.setVolume(0)
+            pb.start(a, in: [a], shuffle: false)
+            pb.toggleLike()
+            check(!pb.state.canLike && !pb.state.liked, "like: no backend, no heart")
+            pb.deactivate()
+        }
+        // a like made through the API while the site plays: its state is overridden for that track only
+        do {
+            let u1 = URL(string: "https://soundcloud.com/a/b")!, u2 = URL(string: "https://soundcloud.com/a/c")!
+            var s = TrackState(); s.trackURL = u1; s.liked = false
+            check(LikeOverride(url: u1, liked: true).apply(to: &s) && s.liked, "like override: applies to its own track")
+            var other = TrackState(); other.trackURL = u2; other.liked = false
+            check(!LikeOverride(url: u1, liked: true).apply(to: &other) && !other.liked, "like override: ends when the track changes")
+            var none = TrackState(); none.liked = true
+            check(!LikeOverride(url: u1, liked: false).apply(to: &none) && none.liked, "like override: no track address, no override")
+        }
+        // the library follows a like made in the player
+        do {
+            let me = UserProfile(id: 9, username: "u", avatarURL: nil)
+            let snap = LibraryModel.Snapshot(profile: me, fingerprint: nil, recent: [], liked: [b], likedPool: [b], month: LibraryModel.MonthStats(),
+                                             ownPlaylists: [], likedPlaylists: [], likedAlbums: [], artists: [], fresh: [], likedCount: 1, historyCount: 0)
+            let lib = LibraryModel(api: SCApi()); lib.showPreview(snap)
+            lib.noteLike(a, on: true)
+            check(lib.liked.map(\.id) == [1, 2] && lib.likedPool.map(\.id) == [1, 2] && lib.likedCount == 2, "library: a like adds the track at the front")
+            lib.noteLike(a, on: true)
+            check(lib.likedCount == 2 && lib.liked.count == 2, "library: liking twice counts once")
+            lib.noteLike(b, on: false)
+            check(lib.liked.map(\.id) == [1] && lib.likedCount == 1, "library: an unlike removes the track")
+            lib.noteLike(b, on: false)
+            check(lib.likedCount == 1, "library: unliking a track that was not liked changes nothing")
+        }
+        // the page-side write (api-bridge.js): only PUT / DELETE on the user's own track_likes path, only for plain numbers
+        do {
+            guard let bridgeJS = AppResources.string("api-bridge.js") else { check(false, "like: api-bridge.js missing"); return }
+            let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+            wv.loadHTMLString("<html><body></body></html>", baseURL: URL(string: "https://soundcloud.com/"))
+            var end = Date().addingTimeInterval(5)
+            while wv.isLoading && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+            func js(_ code: String, _ args: [String: Any] = [:]) -> Any? {
+                var out: Any?, done = false
+                wv.callAsyncJavaScript(code, arguments: args, in: nil, in: .page) { r in
+                    if case .success(let v) = r { out = v }
+                    done = true
+                }
+                end = Date().addingTimeInterval(4)
+                while !done && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+                return out
+            }
+            _ = js("window.__calls = []; window.fetch = function (u, init) { window.__calls.push([String(u), (init && init.method) || 'GET', !!(init && init.body)]); return Promise.resolve({ ok: window.__ok !== false, status: window.__ok === false ? 403 : 200, text: function () { return Promise.resolve('{}'); } }); };")
+            _ = js(bridgeJS)
+            _ = js("await window.fetch('https://api-v2.soundcloud.com/me?client_id=abc&app_version=1&app_locale=en', { headers: { Authorization: 'OAuth x' } }); window.__calls = [];")
+            func calls() -> [[Any]] { (js("return window.__calls;") as? [[Any]]) ?? [] }
+            let put = js("return await window.__sqLike(11, 22, true);") as? String
+            let del = js("return await window.__sqLike(11, 22, false);") as? String
+            let c = calls()
+            check(put == "ok" && del == "ok" && c.count == 2 && (c[0][1] as? String) == "PUT" && (c[1][1] as? String) == "DELETE"
+                  && (c[0][0] as? String ?? "").hasPrefix("https://api-v2.soundcloud.com/users/11/track_likes/22") && (c[0][2] as? Bool) == false,
+                  "like bridge: PUT to like, DELETE to unlike, on the user's own path, no body (\(c))")
+            _ = js("window.__calls = [];")
+            var bad: [String] = []
+            for (u, t) in [("0", "5"), ("11", "-1"), ("11; x", "5"), ("11", "5/../../me"), ("1.5", "5"), ("", "5")] as [(String, String)] {
+                bad.append(js("return await window.__sqLike(u, t, true);", ["u": u, "t": t]) as? String ?? "nil")
+            }
+            check(calls().isEmpty && bad.allSatisfy { $0.contains("bad_id") }, "like bridge: anything but plain numbers is refused without a request (\(bad))")
+            _ = js("window.__ok = false;")
+            let refused = js("return await window.__sqLike(11, 22, true);") as? String
+            check((refused ?? "").contains("http_403"), "like bridge: a refusal comes back as an error (\(refused ?? "nil"))")
+        }
+    }
+
+    // MARK: Whole playlists (step N2)
+
+    @MainActor private static func playlistLoaderCheck() {
+        struct Boom: Error {}
+        func full(_ id: Int) -> [String: Any] { ["id": id, "title": "t\(id)"] }
+        func stub(_ id: Int) -> [String: Any] { ["id": id] }
+        func ids(_ b: [[Track]]) -> [[Int]] { b.map { $0.map(\.id) } }
+        let json: [String: Any] = ["tracks": [full(1), full(2), stub(3), stub(4), stub(5), stub(6), stub(3)]]
+        let gone: Set<Int> = [6]                                        // a deleted track: the answer simply lacks it
+
+        // first the full tracks, then the stubs in groups, in order; duplicates and missing tracks vanish
+        do {
+            var batches: [[Track]] = [], asked: [[Int]] = [], finished = false, failed = false
+            Task { @MainActor in
+                do {
+                    try await PlaylistLoader.run(json: json, batch: 2,
+                        fetch: { chunk in asked.append(chunk); return chunk.filter { !gone.contains($0) }.map { track(nil, id: $0) } },
+                        onBatch: { batches.append($0); return true })
+                } catch { failed = true }
+                finished = true
+            }
+            pump(3) { finished }
+            check(finished && !failed && ids(batches) == [[1, 2], [3, 4], [5]] && asked == [[3, 4], [5, 6]],
+                  "playlist: full tracks first, then the rest in groups (\(ids(batches)), asked \(asked))")
+        }
+        // the caller stops after the first batch: nothing more is fetched
+        do {
+            var asked = 0, batches = 0, finished = false
+            Task { @MainActor in
+                try? await PlaylistLoader.run(json: json, batch: 2, fetch: { _ in asked += 1; return [] }, onBatch: { _ in batches += 1; return false })
+                finished = true
+            }
+            pump(3) { finished }
+            check(batches == 1 && asked == 0, "playlist: stopping after the first batch fetches nothing (\(batches), \(asked))")
+        }
+        // only stubs (a mix): the first group is the first batch
+        do {
+            var batches: [[Track]] = [], finished = false
+            Task { @MainActor in
+                try? await PlaylistLoader.run(json: ["tracks": [stub(7), stub(8), stub(9)]], batch: 2,
+                    fetch: { chunk in chunk.map { track(nil, id: $0) } }, onBatch: { batches.append($0); return true })
+                finished = true
+            }
+            pump(3) { finished }
+            check(ids(batches) == [[7, 8], [9]], "playlist: only stubs: groups of the fetch (\(ids(batches)))")
+        }
+        // a failing group: the error comes out, what was handed over before stays
+        do {
+            var batches: [[Track]] = [], failed = false, finished = false
+            Task { @MainActor in
+                do { try await PlaylistLoader.run(json: json, batch: 2, fetch: { _ in throw Boom() }, onBatch: { batches.append($0); return true }) }
+                catch { failed = true }
+                finished = true
+            }
+            pump(3) { finished }
+            check(failed && ids(batches) == [[1, 2]], "playlist: a failing group throws after the first batch (\(ids(batches)))")
+        }
+        // an empty playlist: no batch at all
+        do {
+            var batches = 0, finished = false
+            Task { @MainActor in
+                try? await PlaylistLoader.run(json: ["tracks": []], fetch: { _ in [] }, onBatch: { _ in batches += 1; return true })
+                finished = true
+            }
+            pump(2) { finished }
+            check(finished && batches == 0, "playlist: empty playlist hands over nothing")
+        }
+        // paths: a user's playlist by number, a SoundCloud-made one by urn
+        var ref = PlaylistRef(PlaylistItem(libraryItem: ["playlist": ["id": 123, "title": "x"]])!)
+        check(SCApi.playlistPath(ref) == "/playlists/123", "playlist: path of a user's playlist (\(SCApi.playlistPath(ref)))")
+        ref = PlaylistRef(CatalogPlaylist(json: ["kind": "system-playlist", "urn": "soundcloud:system-playlists:mix:abc", "title": "m", "tracks": []])!)
+        check(SCApi.playlistPath(ref) == "/system-playlists/soundcloud%3Asystem-playlists%3Amix%3Aabc", "playlist: path of a system playlist (\(SCApi.playlistPath(ref)))")
+
+        // the player: the rest of a playlist that arrives later joins the queue and plays after the first track
+        do {
+            let short = toneFile(seconds: 1.0, name: "pl-short")
+            defer { try? FileManager.default.removeItem(at: short) }
+            var reported: [Int] = []
+            let pb = NativePlayback(policy: RetryPolicy(delays: [0.01, 0.01, 0.01]), resolve: { _ in short }, report: { reported.append($0.id) })
+            pb.setVolume(0)
+            pb.append([track(nil, id: 9)])                                  // nothing is playing: ignored
+            check(pb.queue.isEmpty, "playlist: append while idle is ignored")
+            pb.start(track(nil, id: 1), in: [track(nil, id: 1)], shuffle: false)
+            pb.append([track(nil, id: 1), track(nil, id: 2), track(nil, id: 3)])      // the first one is already there
+            pump(10) { reported == [1, 2, 3] }
+            check(reported == [1, 2, 3] && pb.queue.tracks.map(\.id) == [1, 2, 3], "playlist: the late rest plays after the first track (\(reported))")
+            pb.deactivate()
+        }
+    }
+
+    // MARK: Own player as a whole (stage M4)
+
+    @MainActor private static func nativePlaybackCheck() {
+        struct Boom: Error {}
+        let short = toneFile(seconds: 1.2, name: "pb-short"), long = toneFile(seconds: 4.0, name: "pb-long")
+        defer { try? FileManager.default.removeItem(at: short); try? FileManager.default.removeItem(at: long) }
+        let a = track(nil, id: 1), b = track(nil, id: 2), c = track(nil, id: 3)
+        let fast = RetryPolicy(delays: [0.01, 0.01, 0.01])
+
+        // the answer of /tracks/{id}/related: full tracks are taken, a stub without title or id is not
+        let rel: [String: Any] = ["collection": [["id": 11, "title": "x", "duration": 1000, "user": ["id": 5, "username": "u"]],
+                                                  ["id": 12], ["title": "no id"], ["id": 13, "title": "y"]],
+                                  "query_urn": "q", "variant": "v"]
+        check(SCApi.parseRelated(rel).map(\.id) == [11, 13] && SCApi.parseRelated(nil).isEmpty && SCApi.parseRelated(["collection": []]).isEmpty,
+              "related: parses full tracks, skips stubs, empty is empty")
+
+        // two short tracks: A plays and is reported, B follows by itself and is reported, then it stops at the end
+        do {
+            var reported: [Int] = [], titles: [String] = [], fellBack: [Int] = []
+            let pb = NativePlayback(policy: fast, resolve: { _ in short }, report: { reported.append($0.id) })
+            pb.setVolume(0)
+            pb.onState = { s in if titles.last != s.title { titles.append(s.title) } }
+            pb.onFallback = { fellBack.append($0.id) }
+            pb.start(a, in: [a, b], shuffle: false)
+            check(pb.active && pb.state.title == "t1" && pb.state.canShuffle && !pb.state.canLike, "playback: shows track 1 at once")
+            pump(12) { !pb.state.playing && titles.contains("t2") && reported.count == 2 }
+            check(titles == ["t1", "t2"] && reported == [1, 2], "playback: B follows A, each reported once (\(titles), \(reported))")
+            check(!pb.state.playing && pb.active && pb.state.title == "t2" && fellBack.isEmpty, "playback: stops on the last track (\(pb.state.playing))")
+            pb.deactivate()
+        }
+        // the end of the queue goes on with "more": new tracks play, ones already in the queue are dropped
+        do {
+            var reported: [Int] = [], asked: [Int] = []
+            let pb = NativePlayback(policy: fast, resolve: { _ in short }, report: { reported.append($0.id) },
+                                    more: { last in asked.append(last.id); return [b, c] })
+            pb.setVolume(0)
+            pb.start(a, in: [a, b], shuffle: false)
+            pump(14) { reported == [1, 2, 3] }
+            check(reported == [1, 2, 3], "playback: after the queue the related track plays (\(reported))")
+            check(asked.first == 2 && pb.queue.tracks.map(\.id) == [1, 2, 3], "playback: asked once for the last track, the duplicate was dropped (\(asked), \(pb.queue.tracks.map(\.id)))")
+            pump(4) { pb.state.title == "t3" && !pb.state.playing && asked.count >= 2 }
+            check(pb.state.title == "t3" && !pb.state.playing && pb.active, "playback: ends on the last related track when nothing new comes (\(pb.state.title))")
+            check(asked == [2, 3], "playback: asked again only after track 3 (\(asked))")
+            pb.deactivate()
+        }
+        // nothing new (empty answer): stops as before, asks once
+        do {
+            var asked = 0, fellBack: [Int] = []
+            let pb = NativePlayback(policy: fast, resolve: { _ in short }, report: { _ in }, more: { _ in asked += 1; return [] })
+            pb.setVolume(0)
+            pb.onFallback = { fellBack.append($0.id) }
+            pb.start(a, in: [a], shuffle: false)
+            pump(8) { asked >= 1 && !pb.state.playing && pb.state.position > 1 }
+            pump(1) { false }
+            check(asked == 1 && pb.active && pb.state.title == "t1" && !pb.state.playing && fellBack.isEmpty, "playback: empty answer stops on the last track (asked \(asked))")
+            pb.next()                                                  // Next at the end asks again; still nothing
+            pump(1) { false }
+            check(asked == 2 && !pb.state.skipping && pb.state.title == "t1", "playback: Next at the end asks again and shows no spinner after an empty answer (\(asked))")
+            pb.deactivate()
+        }
+        // Next at the end of the queue brings the related tracks; a new list started while the answer is awaited wins
+        do {
+            var asked = 0
+            let pb = NativePlayback(policy: fast, resolve: { _ in long }, report: { _ in },
+                                    more: { _ in asked += 1; try? await Task.sleep(nanoseconds: 400_000_000); return [c] })
+            pb.setVolume(0)
+            pb.start(a, in: [a], shuffle: false)
+            pb.next()
+            pump(0.3) { asked == 1 }
+            check(asked == 1 && pb.state.skipping && pb.state.title == "t1", "playback: Next at the end waits for the answer (skipping on)")
+            pb.start(b, in: [b], shuffle: false)                       // the user picked something else meanwhile
+            pump(1.2) { false }
+            check(pb.state.title == "t2" && pb.queue.tracks.map(\.id) == [2], "playback: an answer that comes late is dropped (\(pb.state.title), \(pb.queue.tracks.map(\.id)))")
+            pb.next()
+            pump(2) { pb.state.title == "t3" }
+            check(pb.state.title == "t3" && pb.queue.tracks.map(\.id) == [2, 3], "playback: Next at the end plays the related track (\(pb.state.title))")
+            pb.deactivate()
+        }
+        // seek while waiting for the answer also cancels it
+        do {
+            let pb = NativePlayback(policy: fast, resolve: { _ in long }, report: { _ in },
+                                    more: { _ in try? await Task.sleep(nanoseconds: 300_000_000); return [c] })
+            pb.setVolume(0)
+            pb.start(a, in: [a], shuffle: false)
+            pump(6) { pb.state.playing && pb.state.duration > 3 }
+            pb.next()
+            pb.seek(toFraction: 0.25)
+            pump(1) { false }
+            check(pb.state.title == "t1" && pb.queue.tracks.map(\.id) == [1], "playback: seek cancels the pending continuation (\(pb.state.title))")
+            pb.deactivate()
+        }
+        // next / previous / pause / seek / shuffle on a long track
+        do {
+            var reported: [Int] = []
+            let pb = NativePlayback(policy: fast, resolve: { _ in long }, report: { reported.append($0.id) })
+            pb.setVolume(0)
+            pb.start(a, in: [a, b, c], shuffle: false)
+            pump(6) { pb.state.playing && pb.state.duration > 3 && reported == [1] }
+            check(reported == [1] && abs(pb.state.duration - 4.0) < 0.2, "playback: reported after start (\(reported), \(pb.state.duration) s)")
+            pb.next()
+            check(pb.state.title == "t2" && pb.state.skipping, "playback: next shows track 2 and the skipping flag")
+            pump(6) { reported == [1, 2] && !pb.state.skipping }
+            check(reported == [1, 2] && !pb.state.skipping, "playback: track 2 reported, skipping off (\(reported))")
+            pb.previous()                                              // within 3 s: back to track 1
+            check(pb.state.title == "t1", "playback: previous within 3 s goes back (\(pb.state.title))")
+            pump(6) { reported.count == 3 && pb.state.playing }
+            pb.pause()
+            check(!pb.state.playing, "playback: pause")
+            pb.seek(toFraction: 0.5)
+            check(abs(pb.state.position - 2.0) < 0.3, "playback: seek to half (\(pb.state.position))")
+            pb.toggle()
+            check(pb.state.playing, "playback: toggle plays again")
+            pb.setShuffle(true)
+            check(pb.state.shuffle && pb.queue.shuffle && pb.state.title == "t1", "playback: shuffle on keeps the track")
+            pb.deactivate()
+            check(!pb.active && !pb.state.hasTrack, "playback: deactivate hands the bar back")
+        }
+        // a track the app cannot play goes to the site; one that is not in the list is added to it
+        do {
+            var fellBack: [Int] = []
+            let pb = NativePlayback(policy: fast, resolve: { _ in throw Boom() }, report: { _ in })
+            pb.setVolume(0)
+            pb.onFallback = { fellBack.append($0.id) }
+            pb.start(b, in: [a], shuffle: false)
+            check(pb.queue.tracks.map(\.id) == [2, 1] && pb.state.title == "t2", "playback: the pressed track joins the list")
+            pump(5) { !fellBack.isEmpty }
+            check(fellBack == [2] && !pb.active, "playback: failure hands the track to the site (\(fellBack))")
+        }
+    }
+
+    // MARK: Play queue (stage M3)
+
+    private static func playQueueCheck() {
+        let list = (1...6).map { track(nil, id: $0) }
+        func ids(_ ts: [Track]) -> [Int] { ts.map(\.id) }
+
+        // in order: start in the middle, walk to the end, the end stays put
+        var q = PlayQueue(seed: 1)
+        q.set(list, start: 3)
+        check(q.current?.id == 3 && ids(q.upcoming) == [4, 5, 6], "queue: starts at 3")
+        check(q.next()?.id == 4 && q.next()?.id == 5 && q.next()?.id == 6, "queue: walks forward")
+        check(q.next() == nil && q.current?.id == 6 && !q.hasNext, "queue: the end stays on the last track")
+        // previous: more than 3 s restarts, otherwise the track before, at the very start it restarts
+        check(q.previous(position: 12) == .restart && q.current?.id == 6, "queue: previous after 12 s restarts")
+        check(q.previous(position: 1) == .track(list[4]) && q.current?.id == 5, "queue: previous within 3 s goes back")
+        q.set(list, start: 1)
+        check(q.previous(position: 0.5) == .restart, "queue: previous at the start restarts")
+        // start id not in the list: first track; the same track twice plays once; empty list
+        q.set(list, start: 99)
+        check(q.current?.id == 1, "queue: unknown start falls back to the first")
+        q.set(list + [list[0], list[2]], start: 6)
+        check(ids(q.tracks) == [1, 2, 3, 4, 5, 6], "queue: duplicates removed")
+        var empty = PlayQueue(seed: 1); empty.set([])
+        check(empty.current == nil && empty.next() == nil && empty.previous(position: 0) == .none && empty.isEmpty, "queue: empty")
+        var one = PlayQueue(seed: 1); one.set([list[0]], shuffle: true)
+        check(one.current?.id == 1 && one.next() == nil, "queue: one track")
+
+        // append: new tracks go to the end, ones already in the queue (played or waiting) are dropped, order and place kept
+        var ap = PlayQueue(seed: 1)
+        ap.set(Array(list[0..<3]), start: 2)
+        let more = [track(nil, id: 2), track(nil, id: 7), track(nil, id: 7), track(nil, id: 8)]
+        check(ap.append(more) == 2 && ids(ap.tracks) == [1, 2, 3, 7, 8] && ap.current?.id == 2 && ids(ap.upcoming) == [3, 7, 8], "queue: append adds only new tracks at the end (\(ids(ap.tracks)))")
+        check(ap.append(more) == 0 && ap.append([]) == 0 && ap.tracks.count == 5, "queue: appending the same again adds nothing")
+        var done = PlayQueue(seed: 1); done.set([list[0]])
+        check(done.next() == nil && done.append([list[1]]) == 1 && done.next()?.id == 2, "queue: append after the end makes a next track")
+        var sa = PlayQueue(seed: 9)
+        sa.set(list, start: 3, shuffle: true)
+        var played2 = [sa.current!.id]
+        _ = sa.append((10...19).map { track(nil, id: $0) })
+        while let t = sa.next() { played2.append(t.id) }
+        check(played2.count == 16 && Set(played2).count == 16 && Set(played2[0..<6]) == Set(1...6), "queue: shuffled append plays the old tracks first, each once (\(played2))")
+        var off = PlayQueue(seed: 9)
+        off.set(Array(list[0..<3]), start: 1, shuffle: true)
+        off.append([track(nil, id: 20)])
+        off.setShuffle(false)
+        check(ids(off.tracks) == [1, 2, 3, 20] && ids(off.upcoming).last == 20, "queue: shuffle off keeps the appended track in order (\(ids(off.upcoming)))")
+
+        // shuffle: the chosen track plays first, every track exactly once, previous retraces the steps
+        var s = PlayQueue(seed: 7)
+        s.set(list, start: 4, shuffle: true)
+        check(s.shuffle && s.current?.id == 4, "queue: shuffle starts with the chosen track")
+        var played = [s.current!.id]
+        while let t = s.next() { played.append(t.id) }
+        check(played.sorted() == [1, 2, 3, 4, 5, 6] && played.count == 6, "queue: shuffle plays each track once (\(played))")
+        check(played != [4, 1, 2, 3, 5, 6] && played != [4, 5, 6, 3, 2, 1], "queue: shuffle mixes (\(played))")
+        var back: [Int] = [s.current!.id]
+        while case .track(let t) = s.previous(position: 0) { back.append(t.id) }
+        check(back == played.reversed(), "queue: previous retraces the shuffle (\(back))")
+        var s2 = PlayQueue(seed: 7)
+        s2.set(list, start: 4, shuffle: true)
+        var again = [s2.current!.id]
+        while let t = s2.next() { again.append(t.id) }
+        check(again == played, "queue: the same seed gives the same order")
+
+        // shuffle switched on in the middle: the current track and what played stay, the rest is mixed
+        var m = PlayQueue(seed: 3)
+        m.set(list, start: 1)
+        m.next(); m.next()                                   // now on 3
+        m.setShuffle(true)
+        check(m.current?.id == 3 && m.shuffle, "queue: shuffle on keeps the current track")
+        var rest = ids(m.upcoming)
+        check(rest.sorted() == [4, 5, 6], "queue: shuffle on mixes only what is left (\(rest))")
+        check(m.previous(position: 0) == .track(list[1]), "queue: what played stays behind")
+        _ = m.next()
+        // and off again: natural order continues after the current track
+        m.setShuffle(false)
+        check(!m.shuffle && m.current?.id == 3 && ids(m.upcoming) == [4, 5, 6], "queue: shuffle off returns to the list order")
+        rest = []
+        // a click inside the same list
+        check(m.jump(to: 6) && m.current?.id == 6 && !m.jump(to: 99), "queue: jump to a track in the list")
+        // starting a new list with shuffle already on keeps it on
+        m.setShuffle(true); m.set(list, start: 2)
+        check(m.shuffle && m.current?.id == 2 && m.upcoming.count == 5, "queue: shuffle stays on for a new list")
+    }
+
+    // MARK: Stream choice (stage M2)
+
+    private static func streamPickCheck() {
+        func t(_ preset: String, _ proto: String, _ mime: String = "audio/mp4", snipped: Bool = false) -> Transcoding {
+            Transcoding(url: "https://api-v2.soundcloud.com/media/soundcloud:tracks:1/\(preset)/stream/\(proto)", preset: preset, proto: proto, mime: mime, snipped: snipped)
+        }
+        // the formats seen on a real public track (stage M0): three full HLS streams, best first
+        let real = [t("aac_96k", "hls"), t("abr_sq", "hls", "audio/mpegurl"), t("aac_160k", "hls")]
+        check((try? StreamPick.choose(real))?.preset == "aac_160k", "stream: aac_160k wins among hls")
+        check((try? StreamPick.choose([t("abr_sq", "hls", "audio/mpegurl"), t("aac_96k", "hls")]))?.preset == "aac_96k", "stream: aac_96k before abr_sq")
+        check((try? StreamPick.choose(real + [t("mp3_1_0", "progressive", "audio/mpeg")]))?.proto == "progressive", "stream: a full progressive file wins")
+        check((try? StreamPick.choose([t("mp3_1_0", "progressive", "audio/mpeg", snipped: true), t("aac_160k", "hls")]))?.preset == "aac_160k", "stream: a preview is skipped")
+        check((try? StreamPick.choose([t("opus_0_0", "hls", "audio/ogg; codecs=\"opus\""), t("aac_96k", "hls")]))?.preset == "aac_96k", "stream: opus is skipped")
+        func fails(_ list: [Transcoding]) -> StreamError? { do { _ = try StreamPick.choose(list) } catch { return error as? StreamError }; return nil }
+        check(fails([]) == .noMedia, "stream: nothing listed")
+        check(fails([t("mp3_1_0", "progressive", "audio/mpeg", snipped: true), t("aac_160k", "hls", snipped: true)]) == .previewOnly, "stream: only previews")
+        check(fails([t("aac_160k", "encrypted-hls"), t("opus_0_0", "hls", "audio/ogg")]) == .noPlayableFormat, "stream: only formats the player cannot play")
+        // parsing the track JSON like the API sends it
+        let json: [String: Any] = ["media": ["transcodings": [
+            ["url": "https://api-v2.soundcloud.com/media/x/stream/hls", "preset": "aac_160k", "snipped": false,
+             "format": ["protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""]],
+            ["preset": "no-url"]]]]
+        let parsed = StreamPick.transcodings(of: json)
+        check(parsed.count == 1 && parsed[0].preset == "aac_160k" && parsed[0].proto == "hls" && !parsed[0].snipped, "stream: parses transcodings (\(parsed))")
+        check(StreamPick.transcodings(of: [:]).isEmpty, "stream: no media")
+        // the authorisation goes in as a query item, existing parameters stay
+        check(StreamPick.requestURL(parsed[0], authorization: "a.b-c") == "https://api-v2.soundcloud.com/media/x/stream/hls?track_authorization=a.b-c", "stream: authorisation appended")
+        var withQuery = parsed[0]; withQuery.url += "?x=1"
+        check(StreamPick.requestURL(withQuery, authorization: "tok") == "https://api-v2.soundcloud.com/media/x/stream/hls?x=1&track_authorization=tok", "stream: authorisation after an existing query")
+        check(StreamPick.requestURL(parsed[0], authorization: nil) == parsed[0].url && StreamPick.requestURL(parsed[0], authorization: "") == parsed[0].url, "stream: no authorisation, no change")
+    }
+
+    // MARK: Native player (stage M1)
+
+    /// A quiet test tone as a WAV file: `seconds` long, 8 kHz, 16 bit, mono.
+    private static func toneFile(seconds: Double, name: String) -> URL {
+        let rate = 8000, n = Int(Double(rate) * seconds)
+        var d = Data()
+        func u32(_ v: Int) { var x = UInt32(v).littleEndian; d.append(Data(bytes: &x, count: 4)) }
+        func u16(_ v: Int) { var x = UInt16(v).littleEndian; d.append(Data(bytes: &x, count: 2)) }
+        d.append("RIFF".data(using: .ascii)!); u32(36 + n * 2); d.append("WAVEfmt ".data(using: .ascii)!)
+        u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
+        d.append("data".data(using: .ascii)!); u32(n * 2)
+        for i in 0..<n { u16(Int(Int16(truncatingIfNeeded: Int(2000 * sin(Double(i) * 2 * .pi * 440 / Double(rate)))) ) & 0xFFFF) }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sq-selftest-\(name).wav")
+        try? d.write(to: url)
+        return url
+    }
+
+    /// Runs the main loop until `done` or `timeout` seconds.
+    @MainActor private static func pump(_ timeout: Double, until done: () -> Bool) {
+        let end = Date().addingTimeInterval(timeout)
+        while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    }
+
+    @MainActor private static func nativePlayerCheck() {
+        struct Boom: Error {}
+        let p = RetryPolicy()
+        check(p.delay(before: 0) == 0 && p.delay(before: 1) == 0.3 && p.delay(before: 2) == 0.8 && p.delay(before: 3) == 2.0 && p.delay(before: 4) == nil, "retry ladder 0/0.3/0.8/2.0 then stop")
+        let fast = RetryPolicy(delays: [0.01, 0.01, 0.01])
+        let short = toneFile(seconds: 1.2, name: "short"), long = toneFile(seconds: 3.0, name: "long")
+        defer { try? FileManager.default.removeItem(at: short); try? FileManager.default.removeItem(at: long) }
+
+        // plays a file to its end, reports ticks and the duration
+        do {
+            let pl = NativePlayer(policy: fast); pl.setVolume(0)
+            var seen: [NativePlayer.Status] = [], maxPos = 0.0
+            pl.onEvent = { e in if seen.last != e.status { seen.append(e.status) }; maxPos = max(maxPos, e.position) }
+            pl.load { short }
+            pump(8) { pl.status == .ended }
+            check(pl.status == .ended, "native: plays to the end (status \(pl.status))")
+            check(seen.contains(.loading) && seen.contains(.playing), "native: loading then playing (\(seen))")
+            check(abs(pl.duration - 1.2) < 0.15, "native: duration \(pl.duration)")
+            check(maxPos > 0.4, "native: position ticks (max \(maxPos))")
+            pl.stop()
+        }
+        // seek while paused really moves the playhead: 1 s is left after seeking to 2 s of 3
+        do {
+            let pl = NativePlayer(policy: fast); pl.setVolume(0)
+            pl.load(autoplay: false) { long }
+            pump(6) { pl.status == .paused }
+            check(pl.status == .paused, "native: loads paused (\(pl.status))")
+            pl.seek(to: 2.0)
+            check(abs(pl.position - 2.0) < 0.01, "native: seek sets the position")
+            let t0 = Date(); pl.play()
+            pump(6) { pl.status == .ended }
+            let took = Date().timeIntervalSince(t0)
+            check(pl.status == .ended && took < 2.4, "native: seek skipped 2 s (ended in \(String(format: "%.1f", took)) s)")
+            pl.stop()
+        }
+        // a failing source is retried and then plays
+        do {
+            let pl = NativePlayer(policy: fast); pl.setVolume(0)
+            var calls = 0
+            pl.load { calls += 1; if calls < 3 { throw Boom() }; return short }
+            pump(8) { pl.status == .ended }
+            check(calls == 3 && pl.status == .ended, "native: two failures then success (calls \(calls), \(pl.status))")
+            pl.stop()
+        }
+        // a source that always fails: 4 tries, then `failed`
+        do {
+            let pl = NativePlayer(policy: fast)
+            var calls = 0
+            pl.load { calls += 1; throw Boom() }
+            pump(5) { if case .failed = pl.status { return true }; return false }
+            if case .failed = pl.status { check(calls == 4, "native: 4 tries before failing (\(calls))") } else { check(false, "native: never reached failed (\(pl.status))") }
+        }
+        // a late older load does not take over: A (3 s) is slow, B (1.2 s) is chosen right after
+        do {
+            let pl = NativePlayer(policy: fast); pl.setVolume(0)
+            pl.load { try? await Task.sleep(nanoseconds: 400_000_000); return long }
+            pl.load { short }
+            pump(8) { pl.status == .ended }
+            pump(1.2) { false }                                   // time for the older load to (wrongly) wake up
+            check(pl.status == .ended && abs(pl.duration - 1.2) < 0.15, "native: the older load is dropped (\(pl.status), \(pl.duration) s)")
+            pl.stop()
+        }
     }
 
     @MainActor private static func coverSwitchCheck() {

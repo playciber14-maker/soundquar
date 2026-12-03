@@ -48,6 +48,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         super.init()
         window.delegate = self
         nowPlaying.attach(to: webView)
+        nowPlaying.configureNative(api: api)
+        nowPlaying.onLikeChanged = { [weak self] t, on in self?.library.noteLike(t, on: on) }
         navigation.attach(webView)
         navigation.playlists = playlist
         api.attach(to: webView)

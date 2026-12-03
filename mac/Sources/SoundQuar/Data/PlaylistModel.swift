@@ -90,6 +90,28 @@ enum PlaylistParse {
     }
 }
 
+/// Walks a playlist answer for playing: first the tracks that came in full, then the bare ids in groups (fetched
+/// in order), each group handed over as soon as it is there. Shared by the cards and buttons that start a whole
+/// playlist with the app's own player. `onBatch` returns false to stop (the user chose something else meanwhile).
+enum PlaylistLoader {
+    @MainActor
+    static func run(json: [String: Any], batch: Int = 50,
+                    fetch: @MainActor ([Int]) async throws -> [Track],
+                    onBatch: @MainActor ([Track]) -> Bool) async throws {
+        let p = PlaylistParse.parse(json)
+        let full = Dictionary(p.full.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let first = p.ids.compactMap { full[$0] }
+        if !first.isEmpty, !onBatch(first) { return }
+        var pending = p.ids.filter { full[$0] == nil }
+        while !pending.isEmpty {
+            let chunk = Array(pending.prefix(batch))
+            pending.removeFirst(chunk.count)
+            let got = try await fetch(chunk)          // deleted or blocked tracks are simply missing from the answer
+            if !got.isEmpty, !onBatch(got) { return }
+        }
+    }
+}
+
 /// A track opened "inside" a playlist (`…/track?in=owner/sets/name`): the site then queues the rest of
 /// the playlist after it instead of its own related tracks. SoundCloud-made playlists have no such
 /// address known to us, so their tracks are opened on their own.
@@ -163,9 +185,7 @@ final class PlaylistModel: ObservableObject {
         state = .loading
         Task {
             do {
-                let path = r.isSystem
-                    ? "/system-playlists/" + (r.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? r.id)
-                    : "/playlists/\(r.id)"
+                let path = SCApi.playlistPath(r)
                 guard let json = try await api.get(path) as? [String: Any] else { throw SCApi.ApiError.badResponse }
                 guard my == token else { return }
                 let p = PlaylistParse.parse(json)

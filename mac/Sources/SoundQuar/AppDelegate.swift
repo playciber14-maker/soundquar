@@ -19,6 +19,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SplashOverlay.show(in: mainWindow.window)          // ASCII hands while the app loads underneath
         ScrollActivity.install()                            // no hover effects while a page scrolls (stage 20)
         LiveBench.start(mainWindow)
+        if let i = CommandLine.arguments.firstIndex(of: "--native-spike"), CommandLine.arguments.count > i + 1 {
+            let link = CommandLine.arguments[i + 1]
+            let api = mainWindow.api
+            Task { await NativeSpike.run(link: link, api: api) }
+        }
     }
 
     func applyDiscordSettings() {

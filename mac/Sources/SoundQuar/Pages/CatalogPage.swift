@@ -58,6 +58,10 @@ struct CatalogPage: View {
     }
 
     private func play(_ url: URL?) { player.play(url) { nav.openURL($0) } }
+    /// A whole playlist, album, mix or chart (the app's own player when it is on, the site's player otherwise).
+    private func playPlaylist(_ r: PlaylistRef) { player.playPlaylist(r) { nav.openURL($0) } }
+    /// Plays `t` and then the rest of `list` (the app's own player; the site's player when that is off).
+    private func play(_ t: Track, in list: [Track]) { player.play(t, in: list) { nav.openURL($0) } }
 
     private func runTopBarQuery() {
         guard let q = nav.takeCatalogQuery() else { return }
@@ -128,7 +132,7 @@ struct CatalogPage: View {
         Task {
             let t = await model.surprise()
             surprising = false
-            if let t { play(t.permalinkURL) }
+            if let t { play(t, in: [t]) }
         }
     }
 
@@ -174,12 +178,12 @@ struct CatalogPage: View {
             Text(m).font(.sq(13)).foregroundStyle(Color(hex: 0xfca5a5))
         case .tracks(let list):
             if list.isEmpty { nothingFound } else {
-                grid { ForEach(list) { t in TrackCard(track: t, accent: accent, size: 170) { play(t.permalinkURL) } } }
+                grid { ForEach(list) { t in TrackCard(track: t, accent: accent, size: 170) { play(t, in: list) } } }
             }
         case .playlists(let list):
             if list.isEmpty { nothingFound } else {
                 grid { ForEach(list) { p in CatalogPlaylistCard(item: p, accent: accent, size: 170, onOpen: { nav.openPlaylist(PlaylistRef(p)) },
-                                                                    onPlay: { play(p.permalinkURL) }) } }
+                                                                    onPlay: { playPlaylist(PlaylistRef(p)) }) } }
             }
         case .users(let list):
             if list.isEmpty { nothingFound } else {
@@ -211,7 +215,7 @@ struct CatalogPage: View {
                 }
                 Text(playlistMeta(p)).font(.custom("Menlo", size: 12)).foregroundStyle(Palette.textMuted)
                 HStack(spacing: 10) {
-                    ActionButton(title: "Играть", symbol: "play.fill", accent: accent) { play(p.permalinkURL) }
+                    ActionButton(title: "Играть", symbol: "play.fill", accent: accent) { playPlaylist(PlaylistRef(p)) }
                     ActionButton(title: "Список треков", symbol: "list.bullet", filled: false, accent: accent) {
                         nav.openPlaylist(PlaylistRef(p))
                     }
@@ -287,7 +291,7 @@ struct CatalogPage: View {
                                 .frame(width: 150, height: 150)
                         }
                     }
-                    ForEach(row.tracks) { t in TrackCard(track: t, accent: accent, size: 150) { play(t.permalinkURL) } }
+                    ForEach(row.tracks) { t in TrackCard(track: t, accent: accent, size: 150) { play(t, in: row.tracks) } }
                 }
                 .padding(.vertical, 4)
             }
@@ -317,7 +321,7 @@ struct CatalogPage: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 18) {
                     ForEach(s.items) { p in CatalogPlaylistCard(item: p, accent: accent, onOpen: { nav.openPlaylist(PlaylistRef(p)) },
-                                                         onPlay: { play(p.permalinkURL) }) }
+                                                         onPlay: { playPlaylist(PlaylistRef(p)) }) }
                 }
                 .padding(.vertical, 4)
             }
