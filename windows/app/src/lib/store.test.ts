@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { PlayerStore, type KeyValue, type Transport } from './store';
+import { PlayerStore, type KeyValue, type PlayDiag, type Transport } from './store';
 import { EMPTY_STATE, type SiteState } from './player';
 
 class FakeTransport implements Transport {
   calls: { name: string; args?: unknown[] }[] = [];
   private cbs = new Set<(m: unknown) => void>();
   fail = false;
+  diags: PlayDiag[] = [];
+  diag(d: PlayDiag) { this.diags.push(d); }
   call(name: string, args?: unknown[]) {
     this.calls.push({ name, args });
     return this.fail ? Promise.reject(new Error('x')) : Promise.resolve();
@@ -159,10 +161,18 @@ describe('start by address', () => {
     expect(t.calls.length).toBe(n);
     expect(s.getView().notice).toContain('не адрес');
   });
-  test('a failure code shows a message', () => {
+  test('a failure code shows a message once the one retry did not help either', () => {
     s.playInput('https://soundcloud.com/a/b');
     t.emit({ playResult: 'no_button {"x":1}' });
+    t.emit({ playResult: 'no_button {"x":1}' });
     expect(s.getView().notice).toContain('Play');
+    expect(s.getView().starting).toBe(false);
+  });
+  test('a code that a reload cannot help shows its message at once, with no retry', () => {
+    s.playInput('https://soundcloud.com/a/b');
+    t.emit({ playResult: 'bad_url' });
+    expect(s.getView().notice).toContain('адрес не подходит');
+    expect(t.names()).not.toContain('reloadPlay');
   });
   test('when the site cannot start the first address, the next one is tried, then the message', () => {
     s.playUrl('https://soundcloud.com/a/sets/p#sq-row=%2Fx%2Fy', ['https://soundcloud.com/x/y?in=a/sets/p', 'https://soundcloud.com/x/y']);
@@ -195,6 +205,85 @@ describe('start by address', () => {
   });
 });
 
+describe('the retry after a failed start (0.6.2)', () => {
+  const URL1 = 'https://soundcloud.com/a/b';
+  const FAIL = 'not_started {"pressed":"a.playButton","how":"native"} {"view":"1280x800"} {"changed":false} auth={"clientId":true,"authHeader":true}';
+
+  test.each(['not_started', 'no_button', 'no_navigation'])('%s: the page is reloaded and the same address is started once more', (code) => {
+    s.playUrl(URL1);
+    t.emit({ playResult: `${code} {"x":1}` });
+    expect(t.calls.at(-1)).toEqual({ name: 'reloadPlay', args: [URL1] });
+    expect(s.getView().starting).toBe(true);
+    expect(s.getView().notice).toContain('Перезагружаю');
+  });
+  test('the retry that works ends quietly and is written down as "retry_ok"', () => {
+    s.playUrl(URL1);
+    t.emit({ playResult: FAIL });
+    t.emit({ playResult: 'started' });
+    expect(s.getView().starting).toBe(false);
+    expect(t.diags.map((d) => [d.attempt, d.outcome])).toEqual([[1, 'retry'], [2, 'retry_ok']]);
+  });
+  test('the retry that fails too shows a clear message and writes both attempts, in full', () => {
+    s.playUrl(URL1);
+    t.emit({ playResult: FAIL });
+    t.emit({ playResult: FAIL });
+    expect(t.calls.filter((c) => c.name === 'reloadPlay').length).toBe(1);        // never a third try
+    expect(s.getView().starting).toBe(false);
+    const msg = s.getView().notice ?? '';
+    expect(msg).toContain('Нажал Play, но трек не заиграл');
+    expect(msg).toContain('перезагружалась');
+    expect(msg).toContain('журнал');
+    expect(t.diags).toEqual([
+      { code: FAIL, attempt: 1, outcome: 'retry', signedIn: true },
+      { code: FAIL, attempt: 2, outcome: 'failed', signedIn: true },
+    ]);
+  });
+  test('a new request gets its own retry', () => {
+    s.playUrl(URL1);
+    t.emit({ playResult: FAIL });
+    t.emit({ playResult: FAIL });
+    s.playUrl('https://soundcloud.com/c/d');
+    t.emit({ playResult: FAIL });
+    expect(t.calls.at(-1)).toEqual({ name: 'reloadPlay', args: ['https://soundcloud.com/c/d'] });
+  });
+  test('a start that worked at once writes nothing', () => {
+    s.playUrl(URL1);
+    t.emit({ playResult: 'started' });
+    expect(t.diags).toEqual([]);
+    expect(t.names()).not.toContain('reloadPlay');
+  });
+  test('the other addresses are still tried first, and the retry keeps the ones left', () => {
+    s.playUrl('https://soundcloud.com/a/sets/p#sq-row=%2Fx%2Fy', ['https://soundcloud.com/x/y']);
+    t.emit({ playResult: 'no_row 3' });                                            // not a retry case: the next address
+    expect(t.calls.at(-1)).toEqual({ name: 'playUrl', args: ['https://soundcloud.com/x/y'] });
+    t.emit({ playResult: FAIL });                                                  // this one gets the reload
+    expect(t.calls.at(-1)).toEqual({ name: 'reloadPlay', args: ['https://soundcloud.com/x/y'] });
+  });
+  test('a result that comes with no request running is not retried', () => {
+    t.emit({ playResult: FAIL });
+    expect(t.names()).not.toContain('reloadPlay');
+  });
+  test('a page that never answers is written down as a timeout, and the reload gets more time', () => {
+    s.playUrl(URL1);
+    vi.advanceTimersByTime(38_100);
+    expect(s.getView().starting).toBe(false);
+    expect(t.diags.map((d) => d.outcome)).toEqual(['timeout']);
+    s.playUrl(URL1);
+    t.emit({ playResult: FAIL });
+    vi.advanceTimersByTime(38_100);
+    expect(s.getView().starting).toBe(true);                                       // the second try waits up to 45 s
+    vi.advanceTimersByTime(7_000);
+    expect(s.getView().starting).toBe(false);
+    expect(s.getView().notice).toContain('45');
+  });
+  test('a failing log never breaks the start', () => {
+    t.diag = () => { throw new Error('disk full'); };
+    s.playUrl(URL1);
+    expect(() => t.emit({ playResult: FAIL })).not.toThrow();
+    expect(t.calls.at(-1)?.name).toBe('reloadPlay');
+  });
+});
+
 describe('messages', () => {
   test('diagnostic messages of the W0 script are ignored', () => {
     const v = s.getView();
@@ -202,5 +291,74 @@ describe('messages', () => {
     t.emit({ type: 'loaded' });
     t.emit(null); t.emit('x');
     expect(s.getView()).toBe(v);
+  });
+});
+
+describe('playTracks (the own player, 0.7.0)', () => {
+  const tr = (id: number) => ({ id, title: `T${id}`, permalinkUrl: `https://soundcloud.com/a/t${id}` }) as never;
+  const list = [tr(1), tr(2), tr(3)];
+
+  test('with the setting off it is the old playUrl, with the fallback addresses', () => {
+    s.playTracks(list[1], list);
+    expect(t.calls.at(-1)).toEqual({ name: 'playUrl', args: ['https://soundcloud.com/a/t2'] });
+    s.playTracks(list[0], list, ['https://soundcloud.com/p/sets/x#sq-row=%2Fa%2Ft1', 'https://soundcloud.com/a/t1']);
+    expect(t.calls.at(-1)).toEqual({ name: 'playUrl', args: ['https://soundcloud.com/p/sets/x#sq-row=%2Fa%2Ft1'] });
+    t.emit({ playResult: 'no_row' });                      // the first address did not work: the next one
+    expect(t.calls.at(-1)).toEqual({ name: 'playUrl', args: ['https://soundcloud.com/a/t1'] });
+  });
+  test('with the setting on the list goes to the own player; "started" ends the start', () => {
+    (t as Transport).native = { enabled: () => true };
+    kv.set('sq.shuffle', '1');
+    const s2 = new PlayerStore(t, kv);
+    s2.playTracks(list[1], list);
+    expect(t.calls.at(-1)).toEqual({ name: 'playTracks', args: [list, 2, true] });
+    expect(s2.getView().starting).toBe(true);
+    t.emit({ playResult: 'started' });
+    expect(s2.getView().starting).toBe(false);
+    s2.dispose();
+  });
+  test('a track missing from its list is put first; a start that never answers times out with a notice', () => {
+    (t as Transport).native = { enabled: () => true };
+    s.playTracks(tr(9), list);
+    expect((t.calls.at(-1)!.args as unknown[][])[0].map((x) => (x as { id: number }).id)).toEqual([9, 1, 2, 3]);
+    vi.advanceTimersByTime(40_000);
+    expect(s.getView().starting).toBe(false);
+    expect(s.getView().notice).toMatch(/Не удалось запустить/);
+  });
+  test('when the own player gives the track to the site, the site start gets the usual retry', () => {
+    (t as Transport).native = { enabled: () => true };
+    s.playTracks(list[0], list);
+    t.calls.length = 0;
+    t.emit({ playResult: 'not_started' });                 // the site tried (after the hand-over) and failed once
+    expect(t.names()).toEqual(['reloadPlay']);
+    expect(t.calls[0].args).toEqual(['https://soundcloud.com/a/t1']);
+  });
+  test('playCollection: tracks to the own player when on, the page address otherwise', () => {
+    s.playCollection('https://soundcloud.com/a/sets/mix', list);
+    expect(t.calls.at(-1)).toEqual({ name: 'playUrl', args: ['https://soundcloud.com/a/sets/mix'] });
+    (t as Transport).native = { enabled: () => true };
+    s.playCollection('https://soundcloud.com/a/sets/mix', list);
+    expect(t.calls.at(-1)!.name).toBe('playTracks');
+    t.calls.length = 0;
+    s.playCollection('https://soundcloud.com/a/sets/mix', []);
+    expect(t.calls.at(-1)).toEqual({ name: 'playUrl', args: ['https://soundcloud.com/a/sets/mix'] });
+  });
+});
+
+
+describe('messages and queue top-up from the own player', () => {
+  test('a notice message is shown', () => {
+    t.emit({ notice: 'Не удалось поставить лайк.' });
+    expect(s.getView().notice).toBe('Не удалось поставить лайк.');
+  });
+  test('appendTracks goes out only when the own player is on and there is something to add', () => {
+    const tr = { id: 1, title: 'x', permalinkUrl: null } as never;
+    s.appendTracks([tr]);
+    expect(t.calls).toEqual([{ name: 'setVolume', args: [0.6, false] }]);
+    (t as Transport).native = { enabled: () => true };
+    s.appendTracks([]);
+    s.appendTracks([tr]);
+    expect(t.calls.at(-1)).toEqual({ name: 'appendTracks', args: [[tr]] });
+    expect(s.nativeOn()).toBe(true);
   });
 });

@@ -1,6 +1,6 @@
 [package]
 name = "soundquar-win"
-version = "0.6.1"
+version = "0.7.2"
 description = "SoundQuar for Windows"
 edition = "2021"
 
@@ -17,6 +17,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-window-state = "2"
 tauri-plugin-single-instance = "2"
+# The app's own player (beta), see ../native-engine
+native-engine = { path = "../native-engine" }
 
 # Real mouse clicks on the SoundCloud page go through the DevTools protocol of WebView2.
 # The versions must match the ones wry (inside Tauri) uses; checked with `cargo tree` after the first build.

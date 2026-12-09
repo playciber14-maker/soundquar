@@ -100,10 +100,10 @@ describe('errors and retries', () => {
     expect(await api.json('/me')).toEqual({ id: 1 });
     expect(page.calls.length).toBe(4);
   });
-  test('gives up after 16 tries of "no_auth"', async () => {
+  test('gives up after 61 tries of "no_auth" (half a minute)', async () => {
     page.answer = () => ({ error: 'no_auth' });
     await expect(api.get('/me')).rejects.toMatchObject({ code: 'no_auth' });
-    expect(page.calls.length).toBe(16);
+    expect(page.calls.length).toBe(61);
   });
   test('a call that never answers times out (3 tries)', async () => {
     vi.useFakeTimers();
@@ -157,5 +157,28 @@ describe('collect', () => {
     const r = await api.collect('/tracks?ids=1', { pageSize: 5, maxItems: 1000, maxPages: 4 });
     expect(r.length).toBe(4);
     expect(page.calls[0].args?.[1]).toBe('/tracks?ids=1&limit=5&linked_partitioning=1');
+  });
+});
+
+
+describe('writes (the own player)', () => {
+  beforeEach(() => { page = new FakePage(); api = new ApiClient(page, { timeoutMs: 1000, sleep: async () => undefined }); });
+  afterEach(() => { api.dispose(); });
+  test('a play report and a like are sent as numbers only', async () => {
+    page.answer = () => 'ok';
+    await api.write({ kind: 'play', trackId: 12 });
+    await api.write({ kind: 'like', userId: 5, trackId: 12, on: true });
+    expect(page.calls.map((c) => [c.name, ...(c.args as unknown[]).slice(1)])).toEqual([['apiWrite', 'play', 12], ['apiWrite', 'like', 5, 12, true]]);
+  });
+  test('a refusal is an error and is not tried again', async () => {
+    page.answer = () => ({ error: 'http_403' });
+    await expect(api.write({ kind: 'play', trackId: 1 })).rejects.toMatchObject({ code: 'http_403' });
+    expect(page.calls).toHaveLength(1);
+  });
+  test('only the wait for the page to be ready is repeated', async () => {
+    let n = 0;
+    page.answer = () => (++n < 3 ? { error: 'no_auth' } : 'ok');
+    await api.write({ kind: 'like', userId: 5, trackId: 1, on: false });
+    expect(page.calls).toHaveLength(3);
   });
 });

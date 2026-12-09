@@ -1,3 +1,4 @@
+import { listWith } from '../lib/native/queue';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CatalogModel, SearchFilter } from '../lib/catalog-model';
 import type { CatalogPlaylist } from '../lib/catalog';
@@ -35,7 +36,8 @@ export function CatalogPage({ model, player, view, onOpenPlaylist, incoming }: {
     return () => clearTimeout(timer.current);
   }, [query, filter, model]);
 
-  const playTrack = (t: Track) => { if (t.permalinkUrl) player.playUrl(t.permalinkUrl); };
+  const found = v.results.kind === 'tracks' ? v.results.items : undefined;
+  const playTrack = (t: Track) => player.playTracks(t, listWith(t, found, v.openChartTracks, ...v.taste.map((r) => r.tracks)));
   const playList = (p: CatalogPlaylist) => { if (p.permalinkUrl) player.playUrl(p.permalinkUrl); else void siteOpen('/discover'); };
   const openList = (p: CatalogPlaylist) => onOpenPlaylist(refFromCatalog(p));
   const isPlaying = (t: Track) => view.hasTrack && samePage(t.permalinkUrl, view.track.url);

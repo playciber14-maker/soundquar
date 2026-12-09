@@ -56,6 +56,48 @@ impl ClickGrants {
     }
 }
 
+/// A start-by-address command that arrived while the site page was still loading (or was just reloaded
+/// for a retry). Run by the page-load handler once the page has finished loading, or by a fallback timer
+/// if it never reports that. `set` hands out a number, so a late timer of an older request cannot run a
+/// newer request before its page has loaded.
+const PENDING_WINDOW: Duration = Duration::from_secs(40);
+
+#[derive(Default, Debug)]
+pub struct PendingPlay {
+    js: Option<String>,
+    until: Option<Instant>,
+    id: u64,
+}
+
+impl PendingPlay {
+    pub fn set(&mut self, js: String, now: Instant) -> u64 {
+        self.id += 1;
+        self.js = Some(js);
+        self.until = Some(now + PENDING_WINDOW);
+        self.id
+    }
+    /// The waiting command, if there is one that has not expired. `only` restricts it to one request (the timer's).
+    pub fn take(&mut self, only: Option<u64>, now: Instant) -> Option<String> {
+        if only.is_some_and(|i| i != self.id) {
+            return None;
+        }
+        let fresh = self.until.is_some_and(|t| now <= t);
+        let js = self.js.take();
+        self.until = None;
+        if fresh { js } else { None }
+    }
+    #[cfg(test)]
+    pub fn waiting(&self) -> bool {
+        self.js.is_some()
+    }
+}
+
+/// "reloadPlay" is a start-by-address command that first reloads the site page (the one automatic retry
+/// of the app's own window). Returns whether it is one and the name whose arguments are checked.
+pub fn split_reload(name: &str) -> (bool, &str) {
+    if name == "reloadPlay" { (true, "playUrl") } else { (false, name) }
+}
+
 /// What a command needs from the click permission.
 pub fn click_kind_of(name: &str) -> Option<ClickKind> {
     match name {
@@ -90,6 +132,13 @@ fn api_path_allowed(path: &str) -> bool {
     match seg.as_slice() {
         ["users", id] | ["playlists", id] => digits(id),
         ["users", id, "track_likes" | "followings" | "tracks"] => digits(id),
+        // the app's own player (0.7.0): one track, the tracks that go well after it, and a stream address of a track
+        ["tracks", id] => digits(id),
+        ["tracks", id, "related"] => digits(id),
+        ["media", urn, uuid, "stream", "hls" | "progressive"] => {
+            let rest = urn.strip_prefix("soundcloud:tracks:").or_else(|| urn.strip_prefix("soundcloud%3Atracks%3A"));
+            rest.is_some_and(digits) && !uuid.is_empty() && uuid.len() <= 64 && uuid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        }
         ["search", "tracks" | "playlists" | "albums" | "users"] => true,
         ["system-playlists", urn] => {
             !urn.is_empty() && urn.len() <= 200 && urn.bytes().all(|b| b.is_ascii_alphanumeric() || b"%:_.-".contains(&b))
@@ -187,6 +236,32 @@ pub fn build_call(name: &str, args: &Value) -> Result<String, String> {
             };
             Ok(format!("window.__sqFetch ? window.__sqFetch({}, {}, \"{kind}\") : 0", lit(&arr[0])?, lit(&arr[1])?))
         }
+        // The own player's two writes (0.7.0): a played track and a like. Plain positive numbers only; the page side checks again.
+        "apiWrite" => {
+            let id = arr.first().and_then(Value::as_str).ok_or("bad_args")?;
+            let op = arr.get(1).and_then(Value::as_str).ok_or("bad_args")?;
+            if id.is_empty() || id.len() > 40 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+                return Err("bad_args".into());
+            }
+            let num = |i: usize| -> Result<u64, String> {
+                match arr.get(i).and_then(Value::as_u64) {
+                    Some(n) if (1..=999_999_999_999_999).contains(&n) => Ok(n),
+                    _ => Err("bad_args".into()),
+                }
+            };
+            match op {
+                "play" if arr.len() == 3 => {
+                    let track = num(2)?;
+                    Ok(format!("window.__sqWrite ? window.__sqWrite({}, \"play\", {track}, 0, false) : 0", lit(&arr[0])?))
+                }
+                "like" if arr.len() == 5 => {
+                    let (user, track) = (num(2)?, num(3)?);
+                    let on = arr.get(4).and_then(Value::as_bool).ok_or("bad_args")?;
+                    Ok(format!("window.__sqWrite ? window.__sqWrite({}, \"like\", {user}, {track}, {on}) : 0", lit(&arr[0])?))
+                }
+                _ => Err("bad_args".into()),
+            }
+        }
         "setShuffle" => {
             let b = arr.first().and_then(Value::as_bool).ok_or("bad_args")?;
             Ok(format!("window.__cumulus && window.__cumulus.setShuffle({b})"))
@@ -244,6 +319,61 @@ mod tests {
         assert!(!g.take(ClickKind::Action, t0));
         assert!(g.take(ClickKind::Play, t0 + Duration::from_secs(10)));
         assert!(!g.take(ClickKind::Play, t0 + Duration::from_secs(31)), "play window is 30 s");
+    }
+
+    #[test]
+    fn a_new_grant_after_the_old_one_ran_out() {
+        // The retry gives a fresh grant: the old one is long gone, the new one works again.
+        let t0 = Instant::now();
+        let mut g = ClickGrants::default();
+        g.grant(ClickKind::Play, t0);
+        assert!(!g.take(ClickKind::Play, t0 + Duration::from_secs(31)));
+        let t1 = t0 + Duration::from_secs(40);
+        g.grant(ClickKind::Play, t1);
+        for i in 0..4 {
+            assert!(g.take(ClickKind::Play, t1 + Duration::from_secs(i)), "click {i} of 4");
+        }
+        assert!(!g.take(ClickKind::Play, t1 + Duration::from_secs(5)), "only 4 play clicks per grant");
+    }
+
+    #[test]
+    fn pending_play_waits_for_the_page() {
+        let t0 = Instant::now();
+        let mut p = PendingPlay::default();
+        assert!(p.take(None, t0).is_none(), "nothing waiting");
+        let id = p.set("a()".into(), t0);
+        assert!(p.waiting());
+        assert_eq!(p.take(None, t0 + Duration::from_secs(3)).as_deref(), Some("a()"));
+        assert!(!p.waiting());
+        assert!(p.take(None, t0 + Duration::from_secs(4)).is_none(), "taken once");
+        let _ = id;
+    }
+
+    #[test]
+    fn pending_play_expires_and_a_late_timer_cannot_run_a_newer_request() {
+        let t0 = Instant::now();
+        let mut p = PendingPlay::default();
+        let old = p.set("old()".into(), t0);
+        let new = p.set("new()".into(), t0 + Duration::from_secs(5));
+        assert_ne!(old, new);
+        assert!(p.take(Some(old), t0 + Duration::from_secs(8)).is_none(), "the timer of the older request does nothing");
+        assert!(p.waiting(), "the newer request is still waiting");
+        assert_eq!(p.take(Some(new), t0 + Duration::from_secs(20)).as_deref(), Some("new()"));
+        let id = p.set("x()".into(), t0);
+        assert!(p.take(Some(id), t0 + Duration::from_secs(41)).is_none(), "expired after 40 s");
+        assert!(!p.waiting(), "an expired request is dropped");
+    }
+
+    #[test]
+    fn reload_play_is_a_play_url_with_checked_arguments() {
+        assert_eq!(split_reload("reloadPlay"), (true, "playUrl"));
+        assert_eq!(split_reload("playUrl"), (false, "playUrl"));
+        assert_eq!(split_reload("command"), (false, "command"));
+        // the arguments are checked as for playUrl
+        let (_, n) = split_reload("reloadPlay");
+        assert!(build_call(n, &json!(["https://soundcloud.com/a/b"])).is_ok());
+        assert!(build_call(n, &json!(["https://evil.example/a/b"])).is_err());
+        assert_eq!(click_kind_of(n), Some(ClickKind::Play), "a retried start gets a play grant too");
     }
 
     #[test]
@@ -309,6 +439,10 @@ mod tests {
             ("/system-playlists/soundcloud%3Asystem-playlists%3Apersonalized-tracks%3A1", Api),
             ("/tracks?ids=1%2C2%2C3", Api), ("/users/71/tracks?limit=1&offset=0&linked_partitioning=1", Api),
             ("/mixed-selections?limit=10&linked_partitioning=1", Api),
+            // the app's own player: a track, its related tracks, the address of a stream (the way SoundCloud writes it)
+            ("/tracks/123456", Api), ("/tracks/123456/related?limit=20&linked_partitioning=1", Api),
+            ("https://api-v2.soundcloud.com/media/soundcloud:tracks:123456/0a1b2c3d-4e5f-6789-abcd-ef0123456789/stream/hls?track_authorization=abc.def-ghi_jkl", Api),
+            ("https://api-v2.soundcloud.com/media/soundcloud%3Atracks%3A123456/abc-1/stream/progressive", Api),
         ] {
             assert_eq!(classify_api_target(t), Ok(k), "{t}");
         }
@@ -319,6 +453,10 @@ mod tests {
             "https://user@api-v2.soundcloud.com/me", "https://api-v2.soundcloud.com:444/me", "https://api-v2.soundcloud.com/oauth/token",
             "https://wave.sndcdn.com/a.json?x=1", "https://wave.sndcdn.com/a/b.json", "https://wave.sndcdn.com/a.png",
             "https://i1.sndcdn.com/a.json", "javascript:alert(1)", "//evil.example/x",
+            "/tracks/abc", "/tracks/1/related/x", "/tracks/1/comments", "/tracks/1/", "/media", "/media/x/y/stream/hls",
+            "/media/soundcloud:tracks:1/u/stream/dash", "/media/soundcloud:users:1/u/stream/hls", "/media/soundcloud:tracks:abc/u/stream/hls",
+            "/media/soundcloud:tracks:1/u.v/stream/hls", "/media/soundcloud:tracks:1//stream/hls", "/media/soundcloud:tracks:1/u/stream/hls/x",
+            "/media/soundcloud:tracks:1/u/download/hls",
         ] {
             assert!(classify_api_target(t).is_err(), "{t} must be refused");
         }
@@ -336,6 +474,22 @@ mod tests {
         assert!(build_call("apiGet", &json!(["x"])).is_err());
         assert!(build_call("apiGet", &json!(["x", "/me", "extra"])).is_err());
         assert!(build_call("apiGet", &json!([1, "/me"])).is_err());
+    }
+
+    #[test]
+    fn api_write_calls() {
+        assert_eq!(build_call("apiWrite", &json!(["w1_a", "play", 123])).unwrap(), "window.__sqWrite ? window.__sqWrite(\"w1_a\", \"play\", 123, 0, false) : 0");
+        assert_eq!(build_call("apiWrite", &json!(["w2", "like", 5, 123, true])).unwrap(), "window.__sqWrite ? window.__sqWrite(\"w2\", \"like\", 5, 123, true) : 0");
+        assert!(build_call("apiWrite", &json!(["w2", "like", 5, 123, false])).unwrap().ends_with("false) : 0"));
+        for bad in [
+            json!(["w", "delete", 1]), json!(["w", "play"]), json!(["w", "play", 0]), json!(["w", "play", -1]), json!(["w", "play", 1.5]),
+            json!(["w", "play", "12"]), json!(["w", "play", 1, 2]), json!(["w", "play", 1000000000000000u64]),
+            json!(["w", "like", 5, 123]), json!(["w", "like", 5, 123, "true"]), json!(["w", "like", 0, 123, true]),
+            json!(["w", "like", 5, 0, true]), json!(["w", "like", 5, 123, true, 1]),
+            json!(["bad id", "play", 1]), json!(["", "play", 1]), json!([1, "play", 1]), json!(["a\"+alert(1)+\"", "play", 1]),
+        ] {
+            assert!(build_call("apiWrite", &bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

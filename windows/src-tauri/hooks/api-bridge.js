@@ -82,6 +82,45 @@
     return await res.text();
   };
 
+  // The first write the app makes: tells SoundCloud a track was played, exactly like the site's own player does
+  // when a track starts (POST /me/play-history with {"track_urn": "soundcloud:tracks:<id>"}). It takes only a
+  // track number, nothing else can be sent, and the session never leaves the page.
+  window.__sqRecordPlay = async function (id) {
+    id = Number(id);
+    if (!Number.isSafeInteger(id) || id <= 0) return err('bad_id');
+    if (!auth.clientId && !auth.headers.Authorization) return err('no_auth');
+    var url = new URL('/me/play-history', 'https://' + API_HOST);
+    if (auth.appVersion) url.searchParams.set('app_version', auth.appVersion);
+    if (auth.appLocale) url.searchParams.set('app_locale', auth.appLocale);
+    var headers = {};
+    Object.keys(auth.headers).forEach(function (k) { headers[k] = auth.headers[k]; });
+    headers['Content-Type'] = 'application/json';
+    var res;
+    try {
+      res = await originalFetch.call(window, url.toString(),
+        { method: 'POST', headers: headers, credentials: 'include', body: JSON.stringify({ track_urn: 'soundcloud:tracks:' + id }) });
+    } catch (e) { return err('network'); }
+    return res.ok ? 'ok' : err('http_' + res.status);
+  };
+
+  // The SECOND (and last) write: like / unlike a track, exactly like the site's own like button
+  // (PUT or DELETE /users/<my id>/track_likes/<track id>, no body; paths checked on 2026-12-04). It takes only two numbers
+  // and a boolean; nothing else can be sent, and the session never leaves the page.
+  window.__sqLike = async function (userId, trackId, on) {
+    userId = Number(userId); trackId = Number(trackId);
+    if (!Number.isSafeInteger(userId) || userId <= 0 || !Number.isSafeInteger(trackId) || trackId <= 0) return err('bad_id');
+    if (!auth.clientId && !auth.headers.Authorization) return err('no_auth');
+    var url = new URL('/users/' + userId + '/track_likes/' + trackId, 'https://' + API_HOST);
+    if (auth.appVersion) url.searchParams.set('app_version', auth.appVersion);
+    if (auth.appLocale) url.searchParams.set('app_locale', auth.appLocale);
+    var res;
+    try {
+      res = await originalFetch.call(window, url.toString(),
+        { method: on === true ? 'PUT' : 'DELETE', headers: auth.headers, credentials: 'include' });
+    } catch (e) { return err('network'); }
+    return res.ok ? 'ok' : err('http_' + res.status);
+  };
+
   // Only booleans, never the values themselves.
   window.__sqAuthState = function () {
     return JSON.stringify({ clientId: !!auth.clientId, authHeader: !!auth.headers.Authorization });

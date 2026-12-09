@@ -1,0 +1,45 @@
+// The link to the Rust engine (src-tauri/src/engine.rs): commands go out, "engine-event" comes back.
+export interface EngineEvent {
+  status: 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'ended' | 'failed';
+  position: number;
+  duration: number;
+  error: { message: string; permanent: boolean } | null;
+}
+
+export interface EnginePort {
+  load(url: string, startAt: number, autoplay: boolean): Promise<void>;
+  play(): Promise<void>;
+  pause(): Promise<void>;
+  seek(seconds: number): Promise<void>;
+  volume(v: number): Promise<void>;
+  stop(): Promise<void>;
+  onEvent(cb: (e: EngineEvent) => void): () => void;
+}
+
+const STATUSES = ['idle', 'loading', 'playing', 'paused', 'buffering', 'ended', 'failed'];
+export function isEngineEvent(x: unknown): x is EngineEvent {
+  if (!x || typeof x !== 'object') return false;
+  const o = x as Record<string, unknown>;
+  return typeof o.status === 'string' && STATUSES.includes(o.status) && typeof o.position === 'number' && typeof o.duration === 'number';
+}
+
+export function tauriEngine(): EnginePort {
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke(name, args);
+  };
+  return {
+    load: (url, startAt, autoplay) => call('engine_load', { url, startAt, autoplay }),
+    play: () => call('engine_play'),
+    pause: () => call('engine_pause'),
+    seek: (seconds) => call('engine_seek', { seconds }),
+    volume: (volume) => call('engine_volume', { volume }),
+    stop: () => call('engine_stop'),
+    onEvent(cb) {
+      let un: (() => void) | undefined, dead = false;
+      import('@tauri-apps/api/event').then(({ listen }) =>
+        listen('engine-event', (e) => { if (isEngineEvent(e.payload)) cb(e.payload); }).then((f) => { if (dead) f(); else un = f; }));
+      return () => { dead = true; un?.(); };
+    },
+  };
+}

@@ -2,6 +2,8 @@
 // LibraryModel.swift). Parsing is deliberately tolerant: a missing or oddly typed field stays empty
 // instead of failing. Dates are milliseconds since 1970 (plain numbers, so they can be stored as JSON).
 
+import { rememberMedia } from './native/stream';
+
 type Json = Record<string, unknown>;
 const isObj = (x: unknown): x is Json => !!x && typeof x === 'object' && !Array.isArray(x);
 const num = (x: unknown): number | undefined => (typeof x === 'number' && Number.isFinite(x) ? x : undefined);
@@ -37,6 +39,7 @@ export function parseTrack(j: unknown): Track | null {
   if (!isObj(j)) return null;
   const id = num(j.id);
   if (id === undefined) return null;
+  rememberMedia(j);
   const g = str(j.genre)?.trim();
   const user = isObj(j.user) ? j.user : undefined;
   return {

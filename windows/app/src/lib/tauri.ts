@@ -12,6 +12,9 @@ export function tauriTransport(): Transport {
       const { invoke } = await import('@tauri-apps/api/core');
       await invoke('site_call', { name, args: args ?? null });
     },
+    diag(d) {
+      void import('@tauri-apps/api/core').then(({ invoke }) => invoke('play_diag', { entry: d })).catch(() => undefined);
+    },
     onMessage(cb) {
       let un: (() => void) | undefined, dead = false;
       import('@tauri-apps/api/event').then(({ listen }) =>
@@ -76,8 +79,8 @@ export async function customCssWrite(text: string): Promise<number> {
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<number>('custom_css_write', { text });
 }
-/** Shows custom.css or the API log in Explorer. */
-export async function revealFile(which: 'css' | 'log') {
+/** Shows custom.css or the API log in Explorer, or opens the logs folder ("logs"). */
+export async function revealFile(which: 'css' | 'log' | 'logs') {
   if (!inTauri()) return;
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('reveal_file', { which });

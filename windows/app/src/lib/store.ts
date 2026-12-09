@@ -1,12 +1,25 @@
 import {
-  EMPTY_STATE, OPTIMISTIC, clampVolume, hasTrack, isSiteState, mergePlaying, normalizeInput, playResultMessage,
-  sameExceptPosition, type Expect, type SiteState,
+  EMPTY_STATE, OPTIMISTIC, RETRY_NOTICE, clampVolume, hasTrack, isRetryable, isSiteState, isSuccess, mergePlaying, normalizeInput,
+  parseSignedIn, playFailMessage, sameExceptPosition, type Expect, type SiteState,
 } from './player';
+import type { Track } from './models';
+
+/** One line of the failed-start log (the Rust side adds the versions and writes the file). */
+export interface PlayDiag {
+  code: string;                     // the page's full result, "not_started {...}"
+  attempt: number;                  // 1 = first try, 2 = the try after the page reload
+  outcome: 'retry' | 'failed' | 'retry_ok' | 'timeout' | 'history' | 'like' | 'engine_start' | 'engine_retry' | 'engine_site' | 'ready';
+  signedIn: boolean | null;
+}
 
 /** How the app talks to the site window (Tauri in the real app, a fake in tests and previews). */
 export interface Transport {
   call(name: string, args?: unknown[]): Promise<void>;
   onMessage(cb: (m: unknown) => void): () => void;
+  /** Writes a failed start to the log file (the real app only). */
+  diag?(d: PlayDiag): void;
+  /** Present when the app's own player may be used (native/transport.ts); `enabled()` is the "Play in the app (beta)" setting. */
+  native?: { enabled(): boolean };
 }
 export interface KeyValue { get(k: string): string | null; set(k: string, v: string): void }
 
@@ -23,6 +36,7 @@ export interface PlayerView {
 export interface ClockState { position: number; at: number; duration: number; playing: boolean }
 
 const START_TIMEOUT_MS = 38_000;     // the site can take 10+ seconds to open a page (checked on Windows)
+const RELOAD_TIMEOUT_MS = 45_000;    // the same after the page was reloaded: the load comes first
 const SHUFFLE_MAX_TRIES = 3;
 
 export function webStorage(): KeyValue {
@@ -47,6 +61,9 @@ export class PlayerStore {
   private noticeTimer: ReturnType<typeof setTimeout> | undefined;
   private startTimer: ReturnType<typeof setTimeout> | undefined;
   private fallbacks: string[] = [];
+  private current = '';              // the address being started
+  private attempt = 1;               // 1 = first try, 2 = after the page reload
+  private retryLeft = 0;             // one reload and a second try per request
   private lastTitle = '';
   private off: () => void;
 
@@ -102,6 +119,8 @@ export class PlayerStore {
     if (isSiteState(m)) return this.onState(m);
     if (m && typeof m === 'object' && typeof (m as { playResult?: unknown }).playResult === 'string') {
       this.onPlayResult((m as { playResult: string }).playResult);
+    } else if (m && typeof m === 'object' && typeof (m as { notice?: unknown }).notice === 'string') {
+      this.showNotice((m as { notice: string }).notice);       // a message from the own player (a like that failed)
     }
   }
 
@@ -121,14 +140,35 @@ export class PlayerStore {
     if (this.startTimer) clearTimeout(this.startTimer);
     const c = code.split(' ')[0];
     if ((c === 'no_row' || c === 'no_navigation') && this.fallbacks.length > 0) {       // that address did not work: the next one
+      this.logDiag(code, 'retry');
       const [next, ...rest] = this.fallbacks;
-      this.playUrl(next, rest);
+      this.begin(next, rest, 'playUrl');
+      return;
+    }
+    // 0.6.2: a start that did not work (no button / no navigation / the player never started) gets ONE more
+    // try after the hidden site page is reloaded: the page may have got stuck, and it stays stuck otherwise.
+    if (this.view.starting && this.current && isRetryable(code) && this.retryLeft > 0) {
+      this.retryLeft--;
+      this.logDiag(code, 'retry');
+      this.attempt = 2;
+      this.showNotice(RETRY_NOTICE, 10);
+      this.begin(this.current, this.fallbacks, 'reloadPlay');
       return;
     }
     this.fallbacks = [];
     this.setView({ starting: false });
-    const msg = playResultMessage(code);
-    if (msg) this.showNotice(msg);
+    if (isSuccess(code)) {
+      if (this.attempt === 2) this.logDiag(code, 'retry_ok');       // the reload helped: worth knowing
+      this.retryLeft = 0;
+      return;
+    }
+    this.logDiag(code, 'failed');
+    this.showNotice(playFailMessage(code, this.attempt === 2), isRetryable(code) ? 9 : 5);
+    this.retryLeft = 0;
+  }
+
+  private logDiag(code: string, outcome: PlayDiag['outcome']) {
+    try { this.t.diag?.({ code, attempt: this.attempt, outcome, signedIn: parseSignedIn(code) }); } catch { /* the log is a help, never a failure */ }
   }
 
   // ---- notices ------------------------------------------------------------------------------
@@ -237,14 +277,65 @@ export class PlayerStore {
   }
   /** Starts a track or playlist by address; `fallbacks` are tried in turn when the site cannot start the first one. */
   playUrl(url: string, fallbacks: string[] = []) {
+    this.attempt = 1;
+    this.retryLeft = 1;
+    this.begin(url, fallbacks, 'playUrl');
+  }
+  /**
+   * Starts `track` inside `list` (the list the person pressed Play in). With the setting "Play in the app (beta)" on, the app's
+   * own player plays it and the next ones; otherwise (or when it cannot) the site starts the track by its address, as before.
+   */
+  playTracks(track: Track, list: Track[], siteUrls: string[] = []) {
+    const url = track.permalinkUrl;
+    if (!this.t.native?.enabled()) {                         // the site plays it: the first address, the rest when that does not work
+      const [first, ...rest] = siteUrls.length > 0 ? siteUrls : url ? [url] : [];
+      if (first) this.playUrl(first, rest);
+      return;
+    }
+    const fallbacks = siteUrls.length > 0 ? siteUrls.slice(1) : [];
+    this.attempt = 1;
+    this.retryLeft = 1;
+    this.current = url ?? '';
     this.fallbacks = fallbacks;
     if (this.startTimer) clearTimeout(this.startTimer);
     this.setView({ starting: true });
-    this.send('playUrl', [url], 'Не удалось запустить трек.');
+    const items = list.some((x) => x.id === track.id) ? list : [track, ...list];
+    this.send('playTracks', [items, track.id, this.view.shuffleWanted], 'Не удалось запустить трек.');
     this.startTimer = setTimeout(() => {
       if (!this.view.starting) return;
       this.setView({ starting: false });
-      this.showNotice('Сайт не ответил за 38 секунд.');
+      this.logDiag('timeout', 'timeout');
+      this.showNotice(`Не удалось запустить трек за ${Math.round(START_TIMEOUT_MS / 1000)} секунд.`);
     }, START_TIMEOUT_MS);
+  }
+
+  /** True when the app's own player is switched on ("Play in the app (beta)"). */
+  nativeOn(): boolean { return !!this.t.native?.enabled(); }
+
+  /** More tracks for the end of the own player's queue (the rest of a playlist that was still loading). */
+  appendTracks(list: Track[]) {
+    if (this.t.native?.enabled() && list.length > 0) this.send('appendTracks', [list], 'Не удалось добавить треки в очередь.');
+  }
+
+  /** A playlist or mix: the app's own player plays `tracks` when it is on and they are known, otherwise the site plays the page `url`. */
+  playCollection(url: string, tracks: Track[]) {
+    if (this.t.native?.enabled() && tracks.length > 0) this.playTracks(tracks[0], tracks, [url]);
+    else this.playUrl(url);
+  }
+
+  /** One try. "reloadPlay" is the same command after the site page was reloaded (see the Rust side). */
+  private begin(url: string, fallbacks: string[], call: 'playUrl' | 'reloadPlay') {
+    this.current = url;
+    this.fallbacks = fallbacks;
+    if (this.startTimer) clearTimeout(this.startTimer);
+    this.setView({ starting: true });
+    this.send(call, [url], 'Не удалось запустить трек.');
+    const ms = call === 'reloadPlay' ? RELOAD_TIMEOUT_MS : START_TIMEOUT_MS;
+    this.startTimer = setTimeout(() => {
+      if (!this.view.starting) return;
+      this.setView({ starting: false });
+      this.logDiag('timeout', 'timeout');
+      this.showNotice(`Сайт не ответил за ${Math.round(ms / 1000)} секунд.`);
+    }, ms);
   }
 }

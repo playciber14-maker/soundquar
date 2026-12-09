@@ -1,3 +1,4 @@
+import { listWith } from '../lib/native/queue';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { LibraryModel } from '../lib/library';
 import type { PlayerStore } from '../lib/store';
@@ -29,7 +30,7 @@ export function HistoryPage({ model, player, view }: { model: LibraryModel; play
   useEffect(() => { void model.loadIfNeeded(); }, [model]);
   const history = v.snapshot?.history;
   const days = useMemo(() => (history ? groupHistoryByDay(history, Date.now()) : []), [history]);
-  const play = (t: Track) => { if (t.permalinkUrl) player.playUrl(t.permalinkUrl); };
+  const play = (t: Track) => player.playTracks(t, listWith(t, history?.map((e) => e.track)));
 
   return (
     <div className="mx-auto flex max-w-[1100px] flex-col gap-6 px-9 py-6" style={{ ['--sq-line-color' as string]: lineColor[preset] }}>

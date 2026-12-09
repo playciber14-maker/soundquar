@@ -1,3 +1,4 @@
+import { listWith } from '../lib/native/queue';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { LibraryModel, LibraryView } from '../lib/library';
 import type { PlayerStore } from '../lib/store';
@@ -43,7 +44,7 @@ export function LibraryPage({ model, player, view, onOpenPlaylist }: { model: Li
   useEffect(() => { void model.loadIfNeeded(); }, [model]);
   const s = v.snapshot;
   const now = Date.now();
-  const play = (t: Track) => { if (t.permalinkUrl) player.playUrl(t.permalinkUrl); };
+  const play = (t: Track) => player.playTracks(t, listWith(t, s?.liked, s?.recent, s?.likedPool));
   const isPlaying = (t: Track) => view.hasTrack && samePage(t.permalinkUrl, view.track.url);
   const openPl = (p: PlaylistItem) => onOpenPlaylist(refFromItem(p));
   const playPl = (p: PlaylistItem) => { if (p.permalinkUrl) player.playUrl(p.permalinkUrl); else openPl(p); };

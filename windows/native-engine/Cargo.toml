@@ -1,0 +1,27 @@
+[package]
+name = "native-engine"
+version = "0.0.3"
+description = "SoundQuar for Windows: own playback engine (HLS fMP4/AAC). Stage E2: pipeline."
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "native_engine"
+
+[features]
+default = ["output"]
+# real sound output (cpal / WASAPI on Windows); tests and logic do not need it
+output = ["dep:cpal"]
+
+[dependencies]
+# AAC decoder only; the container (fragmented MP4) is read by our own parser (symphonia's fMP4 reader has open bugs).
+symphonia = { version = "0.5.5", default-features = false, features = ["aac"] }
+
+ureq = "3"
+cpal = { version = "0.18", optional = true }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

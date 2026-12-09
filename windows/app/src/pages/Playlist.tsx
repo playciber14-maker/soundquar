@@ -1,4 +1,5 @@
-import { memo, useEffect, useRef, useSyncExternalStore } from 'react';
+import { listWith } from '../lib/native/queue';
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { PlayerStore } from '../lib/store';
 import { KIND_LABELS, startUrls, type PlaylistModel, type PlaylistRef } from '../lib/playlist';
 import { compact, samePage, type Track } from '../lib/models';
@@ -53,9 +54,21 @@ export function PlaylistPage({ model, playlist, player, view, onBack }: {
   }, [model, v.state, v.remaining, v.moreError]);
 
   const info = v.info;
-  const track = (t: Track) => { const [first, ...rest] = info ? startUrls(info, t) : []; if (first) player.playUrl(first, rest); };
+  // While the app's own player plays this playlist, the rest of it is loaded (50 at a time) and added to the queue.
+  const [feeding, setFeeding] = useState(false);
+  useEffect(() => { setFeeding(false); }, [playlist]);
+  useEffect(() => {
+    if (!feeding || v.query.trim() || v.state !== 'ready') return;
+    player.appendTracks(v.rows.map((r) => r.track));
+    if (v.remaining > 0 && !v.loadingMore && !v.moreError) void model.loadMore();
+  }, [feeding, v.rows, v.remaining, v.loadingMore, v.moreError, v.state, v.query, model, player]);
+  const track = (t: Track) => {
+    const [first, ...rest] = info ? startUrls(info, t) : [];
+    player.playTracks(t, listWith(t, v.rows.map((r) => r.track)), first ? [first, ...rest] : []);
+    setFeeding(player.nativeOn());
+  };
   const playAll = () => {
-    if (info?.permalinkUrl) player.playUrl(info.permalinkUrl);
+    if (info?.permalinkUrl) { player.playCollection(info.permalinkUrl, v.rows.map((r) => r.track)); setFeeding(player.nativeOn()); }
     else if (v.rows[0]) track(v.rows[0].track);
   };
   const isPlaying = (t: Track) => view.hasTrack && samePage(t.permalinkUrl, view.track.url);

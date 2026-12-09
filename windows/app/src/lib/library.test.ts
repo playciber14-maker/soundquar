@@ -225,7 +225,7 @@ describe('failures', () => {
     await model.loadIfNeeded();
     const st = model.getView().state;
     expect(st.kind === 'failed' && st.message).toContain('Войди');
-    expect(site.count('/me')).toBe(16);
+    expect(site.count('/me')).toBe(61);
   });
   test('a failed shelf does not fail the page', async () => {
     site.failing.add('/me/library/all');

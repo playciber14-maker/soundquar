@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { PlayerStore, type Transport } from './lib/store';
+import { NativeTransport } from './lib/native/transport';
+import { tauriEngine } from './lib/native/engine';
+import { loadNative } from './lib/native/setting';
 import { discordConfig, discordUpdate, inTauri, mediaUpdate, setCloseToTray, siteOpen, tauriTransport } from './lib/tauri';
 import { webStorage } from './lib/store';
 import { loadCloseToTray } from './lib/traysetting';
@@ -33,18 +36,21 @@ import { CatalogPage } from './pages/Catalog';
 import { HomePage } from './pages/Home';
 import { PlaylistPage } from './pages/Playlist';
 
-function makeTransport(): Transport {
-  if (inTauri()) return tauriTransport();
+function makeTransport(api: () => ApiClient): Transport {
+  // the app's own player (beta) stands in front of the site transport; it plays only when the setting is on
+  if (inTauri()) return new NativeTransport(tauriTransport(), { enabled: () => loadNative(webStorage()), engine: tauriEngine(), api });
   const q = new URLSearchParams(location.search);
   return mockTransport({ playing: q.get('paused') === null, position: Number(q.get('pos') ?? 42), liked: q.get('liked') !== null });
 }
 
 export function App() {
   const app = useMemo(() => {
-    const transport = makeTransport();
+    let apiRef: ApiClient | null = null;
+    const transport = makeTransport(() => apiRef as ApiClient);
     const real = inTauri();
     const store = new PlayerStore(transport);
     const api = new ApiClient(transport);
+    apiRef = api;
     const data = new DataApi(api);
     const disk = real ? idbStore() : new MemoryStore();
     const library = new LibraryModel(data, disk);
@@ -61,10 +67,10 @@ export function App() {
     }
     const waves = new WaveformService(api);
     const waveformFor = real ? (u: string) => waves.get(u) : async (u: string) => previewWaveform(u.length);
-    return { store, api, library, catalog, home, playlist, waveformFor };
+    return { store, api, library, catalog, home, playlist, waveformFor, transport };
   }, []);
   const { store, library, catalog, home, playlist, waveformFor } = app;
-  useEffect(() => () => { app.store.dispose(); app.api.dispose(); }, [app]);
+  useEffect(() => () => { app.store.dispose(); app.api.dispose(); if (app.transport instanceof NativeTransport) app.transport.dispose(); }, [app]);
   const view = useSyncExternalStore(store.subscribeView, store.getView);
   useMusicPulse(store, waveformFor);
   const tint = useCoverTint(view.hasTrack ? view.track.artwork : '');

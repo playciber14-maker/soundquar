@@ -140,8 +140,12 @@ fn shape_ok(v: &Value) -> bool {
 fn local_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join("SoundQuar"))
 }
+/// %LOCALAPPDATA%\SoundQuar\Logs: the API path log and the play diagnostics (play-diag.txt) live here.
+pub fn logs_dir() -> Option<PathBuf> {
+    local_dir().map(|d| d.join("Logs"))
+}
 pub fn log_path() -> Option<PathBuf> {
-    local_dir().map(|d| d.join("Logs").join("api-paths.log"))
+    logs_dir().map(|d| d.join("api-paths.log"))
 }
 fn append_log(line: &str) -> bool {
     use std::io::Write;

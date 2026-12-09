@@ -7,11 +7,20 @@
   if (window.__cumulus) return;
   if (window.top !== window) return;
 
-  function sqPost(m) {
+  function invokePost(m) {
     var j = JSON.stringify(m);
     if (j.length > 30000) m = { playResult: 'too_big' };
-    var p = window.__TAURI_INTERNALS__.invoke('sq_post', { payload: m });
+    return window.__TAURI_INTERNALS__.invoke('sq_post', { payload: m });   // may throw: no app behind the page
+  }
+  // A message nobody waits for an answer to (state, results). A refusal is not an error here.
+  function sqPost(m) {
+    var p = invokePost(m);
     if (p && p.catch) p.catch(function () {});
+  }
+  // A message whose answer matters (a click request): resolves when the app accepted it and carried it
+  // out, rejects with the app's reason ("click_not_requested", "click_failed ...") otherwise. Since 0.6.2.
+  function sqPostAck(m) {
+    try { return Promise.resolve(invokePost(m)); } catch (e) { return Promise.reject(e); }
   }
 
   var SEL = {
@@ -296,20 +305,55 @@
       function pos(el) { var r = rectOf(el); return Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.left) + ',' + Math.round(r.top); }
       return JSON.stringify({
         visibility: document.visibilityState,
+        ready: document.readyState,
+        pageAgeMs: Math.round(performance.now()),     // time since this page began to load
+        dpr: window.devicePixelRatio,
         view: innerWidth + 'x' + innerHeight,
         elements: document.getElementsByTagName('*').length,
+        overlays: bigOverlays(),
         playButtonsAll: deepAll('.sc-button-play, .playButton').length,
         fullHero: deepAll('.fullHero').length,
         frames: frameInfo(),
         h1: h ? cls(h) + ' ' + pos(h) : null,
         candidates: playCandidates().slice(0, 8).map(function (c) {
-          return cls(c.el) + ' [' + c.label + '] ' + Math.round(c.w) + 'x' + Math.round(c.h) + '@' + Math.round(c.cx) + ',' + Math.round(c.cy);
+          return cls(c.el) + ' [' + (c.label.split(/\s+/)[0] || '') + '] ' + Math.round(c.w) + 'x' + Math.round(c.h) + '@' + Math.round(c.cx) + ',' + Math.round(c.cy);
         }),
         headings: deepAll('h1, h2, [role="heading"]').length,
         grid: gridSample(),
         // Big clickable elements: tag, first classes, test id, first word of the label, icon/picture, size@centre.
         big: bigClickables().slice(0, 12)
       });
+    }
+    // Big fixed or sticky layers over the page (a cookie banner, a sign-in or consent screen): class names,
+    // sizes and stacking only, no text.
+    function bigOverlays() {
+      var out = [];
+      try {
+        var all = document.querySelectorAll('body *'), area = innerWidth * innerHeight;
+        for (var i = 0; i < all.length && i < 4000 && out.length < 5; i++) {
+          var el = all[i];
+          if (el.closest('.playControls')) continue;
+          var cs = getComputedStyle(el);
+          if (cs.position !== 'fixed' && cs.position !== 'sticky') continue;
+          var r = el.getBoundingClientRect();
+          if (r.width * r.height < area * 0.25) continue;
+          out.push(cls(el) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.left) + ',' + Math.round(r.top) + ' z=' + cs.zIndex + ' ' + cs.position);
+        }
+      } catch (e) {}
+      return out;
+    }
+    // What is on top at the button's centre: "self", or the class names of the thing covering it (for a
+    // button inside an embedded frame this is the frame itself, which is normal).
+    function topAt(btn) {
+      try {
+        var r = rectOf(btn), top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (!top) return 'none';
+        return (top === btn || btn.contains(top)) ? 'self' : cls(top);
+      } catch (e) { return 'err'; }
+    }
+    // Whether the page itself has the sign-in data it sends to its own API: two booleans, never the values.
+    function authTail() {
+      try { return ' auth=' + (window.__sqAuthState ? window.__sqAuthState() : '{}'); } catch (e) { return ''; }
     }
     function bigClickables() {
       var out = [], list = deepAll('button, a, [role="button"]');
@@ -356,14 +400,15 @@
     // within 2.5 s, a script click sequence is tried once as a fallback (older layouts accept it).
     // Success is reported only once the player really plays: the wanted track, or playback that is new
     // since the click (a playlist has no single track to compare; a renamed track's address differs).
-    function confirm(btn, since, before, how) {
+    function confirm(btn, since, before, how, ack) {
       var p = playerOn(), url = readState().url;
       var fresh = !before.playing || url !== before.url;
       if (p.playing && (p.same || fresh)) return playDone('started');
       var waited = Date.now() - since;
       if (how === 'native' && waited >= 2500) { scriptClick(btn); how = 'native+script'; }
-      if (waited < 6000) return void setTimeout(function () { confirm(btn, since, before, how); }, 300);
-      playDone('not_started ' + JSON.stringify({ pressed: cls(btn), how: how, player: p }) + ' ' + describeDom());
+      if (waited < 6000) return void setTimeout(function () { confirm(btn, since, before, how, ack); }, 300);
+      playDone('not_started ' + JSON.stringify({ pressed: cls(btn), how: how, ack: ack, topAt: topAt(btn), sinceStartMs: Date.now() - startedAt, player: p }) +
+               ' ' + describeDom() + ' ' + navInfo() + authTail());
     }
     function scriptClick(el) {
       var win = (el.ownerDocument && el.ownerDocument.defaultView) || window, r = el.getBoundingClientRect();
@@ -376,12 +421,20 @@
       try { el.dispatchEvent(new win.MouseEvent('mouseup', o)); } catch (e) {}
       el.click();
     }
-    // Asks the app for a real click at the element's centre (main-window CSS pixels). Returns false if
-    // the point is off screen or the app cannot be reached.
-    function nativeClick(el) {
+    // Asks the app for a real click at the element's centre (main-window CSS pixels) and waits for its
+    // answer: done(true, 'ok') once the app carried the click out; done(false, reason) if the point is off
+    // screen, the app cannot be reached or it refused (no permission, permission used up or expired, the
+    // DevTools call failed). Before 0.6.2 a refusal was not noticed and the click counted as made.
+    function nativeClick(el, done) {
       var r = rectOf(el), x = r.left + r.width / 2, y = r.top + r.height / 2;
-      if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return false;
-      try { sqPost({ playClick: [x, y] }); return true; } catch (e) { return false; }
+      if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return done(false, 'off_screen');
+      var settled = false;
+      function finish(ok, why) { if (settled) return; settled = true; done(ok, why); }
+      var guard = setTimeout(function () { finish(false, 'no_answer'); }, 5000);
+      sqPostAck({ playClick: [x, y] }).then(
+        function () { clearTimeout(guard); finish(true, 'ok'); },
+        function (e) { clearTimeout(guard); finish(false, 'refused ' + String((e && e.message) || e).replace(/\s+/g, ' ').slice(0, 60)); }
+      );
     }
     var isTrackPath = !/\/sets\//.test(wantPath) && normPath(wantPath).split('/').length === 3;
     // The row of the wanted track in the playlist's list. Its Play button appears only while the row is
@@ -430,13 +483,15 @@
         if (/^pause\b/i.test(labelOf(btn) || labelOf(found))) return playDone('already_playing');
         var before = readState();
         if (rectOf(btn).top + rectOf(btn).height > innerHeight) { try { btn.scrollIntoView({ block: 'center' }); } catch (e) {} }
-        var how = nativeClick(btn) ? 'native' : 'script';
-        if (how === 'script') scriptClick(btn);
-        return void setTimeout(function () { confirm(btn, Date.now(), before, how); }, 300);
+        return void nativeClick(btn, function (ok, why) {
+          var how = ok ? 'native' : 'script';
+          if (!ok) scriptClick(btn);                 // the real click was not made: the script click is the only one
+          setTimeout(function () { confirm(btn, Date.now(), before, how, why); }, 300);
+        });
       }
       if (Date.now() - startedAt < windowMs) return void setTimeout(attempt, 150);
-      if (rowPath && onPage) return playDone('no_row ' + deepAll('.trackList__item').length);
-      playDone(onPage ? 'no_button ' + describeDom() + ' ' + navInfo() : 'no_navigation ' + navInfo());
+      if (rowPath && onPage) return playDone('no_row ' + deepAll('.trackList__item').length + authTail());
+      playDone((onPage ? 'no_button ' + describeDom() + ' ' + navInfo() : 'no_navigation ' + navInfo()) + authTail());
     }
 
     // Title of the page we start from (kept in memory only, to tell the old page from the new one).
@@ -528,6 +583,25 @@
           if (o && o.__sqError) fail(o.__sqError); else done(text);
         }, function () { fail('exception'); });
       }
+    } catch (e) { fail('exception'); }
+    return 'queued';
+  };
+
+  // The app's own player (0.7.0) writes two things to the account, like the site's own player and like button do: a played
+  // track (play-history) and a like. The page-side functions (api-bridge.js) take only numbers; the Rust side checks the
+  // shape of the call again. The answer goes back the same way as an apiGet answer: "ok", or an error code.
+  window.__sqWrite = function (id, op, a, b, on) {
+    function fail(code) { try { sqPost({ apiResult: id, error: String(code).slice(0, 40) }); } catch (e) {} }
+    try {
+      var p = op === 'play' ? (window.__sqRecordPlay && window.__sqRecordPlay(a))
+        : op === 'like' ? (window.__sqLike && window.__sqLike(a, b, on === true)) : null;
+      if (!p) { fail('no_bridge'); return 'queued'; }
+      p.then(function (text) {
+        if (text === 'ok') { try { sqPost({ apiResult: id, i: 0, n: 1, data: 'ok' }); } catch (e) {} return; }
+        var o = null;
+        try { o = JSON.parse(text); } catch (e) {}
+        fail((o && o.__sqError) || 'failed');
+      }, function () { fail('exception'); });
     } catch (e) { fail('exception'); }
     return 'queued';
   };

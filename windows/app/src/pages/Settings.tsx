@@ -9,6 +9,7 @@ import { EFFECTS, PRESETS, PRESET_IDS, pageHead } from '../lib/design';
 import { apiLogSet, customCssRead, discordConfig, inTauri, revealFile, setCloseToTray, siteOpen, siteShow } from '../lib/tauri';
 import { webStorage } from '../lib/store';
 import { loadCloseToTray, saveCloseToTray } from '../lib/traysetting';
+import { loadNative, saveNative } from '../lib/native/setting';
 import { isValidClientId, loadDiscord, saveDiscord } from '../lib/discord';
 import { SITE_THEMES } from '../lib/sitestyle';
 import { loadApiLog, saveApiLog } from '../lib/apilog';
@@ -48,6 +49,8 @@ export function Settings({ store: s, library }: { store: PlayerStore; library: L
   const v = useSyncExternalStore(s.subscribeView, s.getView);
   const { preset, setPreset, effects, setEffects } = useDesign();
   const [cleared, setCleared] = useState(false);
+  const [native, setNative] = useState(() => loadNative(webStorage()));
+  const toggleNative = () => { const on = !native; saveNative(webStorage(), on); setNative(on); };
   const [toTray, setToTray] = useState(() => loadCloseToTray(webStorage()));
   const [discord, setDiscord] = useState(() => loadDiscord(webStorage()));
   const [discordId, setDiscordId] = useState(discord.clientId);
@@ -140,6 +143,11 @@ export function Settings({ store: s, library }: { store: PlayerStore; library: L
             <span className={`absolute top-0.5 size-5 rounded-full bg-white transition-all ${v.shuffleWanted ? 'left-[22px]' : 'left-0.5'}`} />
           </button>
         </Row>
+        {inTauri() && (
+          <Row label="Играть в приложении (бета)" hint="Музыку играет само приложение, а не скрытое окно сайта: запуск трека не зависит от вёрстки сайта. Если трек так не открылся (отрывок Go+, закрытый или региональный), его сыграет сайт. Действует со следующего запуска трека. Лайки и история прослушиваний записываются в твой аккаунт, как на сайте.">
+            <Switch on={native} label="Играть в приложении (бета)" onClick={toggleNative} />
+          </Row>
+        )}
       </Card>
       {inTauri() && (
         <Card title="Окно">
@@ -189,6 +197,9 @@ export function Settings({ store: s, library }: { store: PlayerStore; library: L
             <Switch on={apiLog} label="Журнал запросов API" onClick={changeApiLog} />
           </Row>
           <div><Btn onClick={() => { void revealFile('log').catch(() => undefined); }}>Показать журнал в Проводнике</Btn></div>
+          <Row label="Журнал запуска треков" hint="Если трек не запустился, подробности записываются в файл play-diag.txt: версии программ, размеры и названия элементов страницы, без адресов треков и личных данных. Свой плеер (бета) пишет туда же время запуска, причины отката на сайт и ответ на запись истории и лайков. Пришли этот файл, если нужно разобраться.">
+            <Btn onClick={() => { void revealFile('logs').catch(() => undefined); }}>Открыть папку журналов</Btn>
+          </Row>
         </Card>
       )}
       <Card title="Данные">
@@ -197,7 +208,7 @@ export function Settings({ store: s, library }: { store: PlayerStore; library: L
         </Row>
       </Card>
       <Card title="О приложении">
-        <Row label="SoundQuar для Windows" hint="Версия 0.6.1 (этап W6). Неофициальный клиент: музыку играет сайт SoundCloud.">
+        <Row label="SoundQuar для Windows" hint="Версия 0.7.0 (бета). Неофициальный клиент: музыку играет сайт SoundCloud, а при включённой настройке «Играть в приложении» — само приложение.">
           {inTauri() && <Btn onClick={() => { window.location.href = '/diag.html'; }}>Диагностика</Btn>}
         </Row>
       </Card>

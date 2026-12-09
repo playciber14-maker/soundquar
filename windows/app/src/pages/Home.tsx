@@ -1,3 +1,4 @@
+import { listWith } from '../lib/native/queue';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { CatalogModel } from '../lib/catalog-model';
 import type { HomeModel } from '../lib/home';
@@ -30,7 +31,7 @@ export function HomePage({ home, library, catalog, player, view, waveformFor, on
   const s = lib.snapshot;
   const { preset } = useDesign();
   const now = Date.now();
-  const play = (t: Track) => { if (t.permalinkUrl) player.playUrl(t.permalinkUrl); };
+  const play = (t: Track) => player.playTracks(t, listWith(t, h.mixTracks, cont, s?.liked, h.secondMixTracks));
   const isPlaying = (t: Track) => view.hasTrack && samePage(t.permalinkUrl, view.track.url);
 
   // The flow: the playing mix track (when one is playing), else the first track of the mix.
@@ -44,7 +45,7 @@ export function HomePage({ home, library, catalog, player, view, waveformFor, on
   // "Continue": the six latest different tracks from the listening history.
   const cont = useMemo(() => { const seen = new Set<number>(); return (s?.recent ?? []).filter((t) => !seen.has(t.id) && !!seen.add(t.id)).slice(0, 6); }, [s?.recent]);
 
-  const swim = () => { if (h.mix?.permalinkUrl) player.playUrl(h.mix.permalinkUrl); else if (hero) play(hero); };
+  const swim = () => { if (h.mix?.permalinkUrl) player.playCollection(h.mix.permalinkUrl, h.mixTracks); else if (hero) play(hero); };
   const favorites = (s?.topArtists ?? []).filter((a) => h.favoriteFresh[String(a.id)]);
 
   return (
@@ -138,7 +139,7 @@ export function HomePage({ home, library, catalog, player, view, waveformFor, on
             {h.secondMixTracks.length > 0 && (
               <div>
                 <div className="mb-2 flex items-baseline gap-2 text-sm"><span className="tabular-nums text-ink-3">02</span><span className="font-semibold">Рекомендации для вас</span>
-                  {h.secondMix?.permalinkUrl && <button type="button" onClick={() => player.playUrl(h.secondMix!.permalinkUrl!)} className="ml-2 text-xs text-accent-2 hover:underline">Играть всё</button>}
+                  {h.secondMix?.permalinkUrl && <button type="button" onClick={() => player.playCollection(h.secondMix!.permalinkUrl!, h.secondMixTracks)} className="ml-2 text-xs text-accent-2 hover:underline">Играть всё</button>}
                   {h.secondMix && <button type="button" onClick={() => onOpenPlaylist(refFromCatalog(h.secondMix!))} className="ml-2 text-xs text-accent-2 hover:underline">Открыть список</button>}</div>
                 <Strip>{h.secondMixTracks.slice(0, 12).map((t) => <TrackCard key={t.id} track={t} playing={isPlaying(t)} onPlay={play} />)}</Strip>
               </div>

@@ -114,11 +114,40 @@ export function playlistRowUrl(track: string, playlist: string): string | null {
   } catch { return null; }
 }
 
+/** The results after which the site page is reloaded and the start is tried once more (0.6.2). */
+export const RETRY_CODES = ['not_started', 'no_button', 'no_navigation'] as const;
+export const isRetryable = (code: string) => (RETRY_CODES as readonly string[]).includes(code.split(' ')[0]);
+export const isSuccess = (code: string) => ['started', 'already_playing'].includes(code.split(' ')[0]);
+
+/** Shown while the page is reloaded for the second try. */
+export const RETRY_NOTICE = 'Сайт не отреагировал. Перезагружаю его страницу и пробую ещё раз…';
+
+/**
+ * Whether the user was signed in, from the end of a failure result (" auth={...}" is added by bridge.js: the
+ * page's own sign-in data seen as yes/no flags, never the values). null when the result carries nothing.
+ */
+export function parseSignedIn(code: string): boolean | null {
+  const m = /\bauth=(\{[^}]*\})/.exec(code);
+  if (!m) return null;
+  try {
+    const o = JSON.parse(m[1]) as { authHeader?: unknown };
+    return typeof o.authHeader === 'boolean' ? o.authHeader : null;
+  } catch { return null; }
+}
+
+/** The message after the last try failed: what went wrong, and where the details were written. */
+export function playFailMessage(code: string, reloaded: boolean): string {
+  const base = playResultMessage(code) ?? 'Не удалось запустить трек.';
+  if (!isRetryable(code)) return base;
+  return `${base}${reloaded ? ' Страница сайта перезагружалась, но это не помогло.' : ''} Подробности записаны в журнал: Настройки → Дополнительно → «Открыть папку журналов».`;
+}
+
 /** Short text for the result code of a start request (bridge.js playResult). */
 export function playResultMessage(code: string): string | null {
   const c = code.split(' ')[0];
   switch (c) {
     case 'started': case 'already_playing': return null;
+    case 'not_started': return 'Нажал Play, но трек не заиграл.';
     case 'no_button': return 'Не нашёл кнопку Play на странице.';
     case 'no_row': return 'Не нашёл трек в списке плейлиста.';
     case 'no_navigation': return 'Сайт не открыл страницу трека.';

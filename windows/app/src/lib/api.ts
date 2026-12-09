@@ -1,8 +1,11 @@
 import type { Transport } from './store';
 
 /** Reads SoundCloud data through the site's own page (see bridge.js __sqFetch and rules.rs apiGet). */
+/** How long the app waits for the site window to become ready: this many tries, half a second apart. */
+export const READY_TRIES = 60;
+
 export class ApiError extends Error {
-  constructor(public code: string) { super(code); this.name = 'ApiError'; }
+  constructor(public code: string, public detail = '') { super(code); this.name = 'ApiError'; }
 }
 
 export interface ApiOptions {
@@ -37,6 +40,10 @@ export class ApiClient {
   private active = 0;
   private seq = 0;
   private off: () => void;
+  private born = Date.now();
+  private answered = false;
+  private misses = 0;
+  private lastMiss = '';
   private timeoutMs: number;
   private concurrency: number;
   private maxText: number;
@@ -75,25 +82,31 @@ export class ApiClient {
     if (p.got === p.n) finish(() => p.resolve(p.parts.join('')));
   }
 
-  private slot(): Promise<void> {
-    if (this.active < this.concurrency) { this.active++; return Promise.resolve(); }
+  /** `urgent`: someone is waiting to hear music; it does not stand behind the pages that load at start. */
+  private slot(urgent = false): Promise<void> {
+    if (urgent || this.active < this.concurrency) { this.active++; return Promise.resolve(); }
     return new Promise((r) => this.queue.push(() => { this.active++; r(); }));
   }
   private release() {
     this.active--;
-    this.queue.shift()?.();
+    if (this.active < this.concurrency) this.queue.shift()?.();
   }
 
-  private async once(target: string): Promise<string> {
-    await this.slot();
+  private async once(target: string, urgent: boolean): Promise<string> {
+    return this.request((id) => ['apiGet', [id, target]], urgent);
+  }
+
+  private async request(make: (id: string) => [string, unknown[]], urgent = false): Promise<string> {
+    await this.slot(urgent);
     try {
       const id = `r${++this.seq}_${this.salt}`;
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => { this.pending.delete(id); reject(new ApiError('timeout')); }, this.timeoutMs);
         this.pending.set(id, { parts: [], got: 0, length: 0, n: 0, resolve, reject, timer });
-        this.t.call('apiGet', [id, target]).catch(() => {
+        const [name, args] = make(id);
+        this.t.call(name, args).catch((why: unknown) => {
           const p = this.pending.get(id);
-          if (p) { clearTimeout(p.timer); this.pending.delete(id); p.reject(new ApiError('call_failed')); }
+          if (p) { clearTimeout(p.timer); this.pending.delete(id); p.reject(new ApiError('call_failed', String(why).slice(0, 120))); }
         });
       });
     } finally {
@@ -102,21 +115,56 @@ export class ApiClient {
   }
 
   /** The answer as text. While the site is still loading or not signed in, it tries again for a while. */
-  async get(target: string): Promise<string> {
+  async get(target: string, urgent = false): Promise<string> {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.once(target);
+        const text = await this.once(target, urgent);
+        this.ready();
+        return text;
       } catch (e) {
         const code = e instanceof ApiError ? e.code : '';
-        if ((code === 'no_auth' || code === 'no_bridge') && attempt < 15) { await this.sleep(500); continue; }
+        if (this.notReady(e) && attempt < READY_TRIES) { await this.sleep(500); continue; }
         if (code === 'timeout' && attempt < 2) continue;
         throw e;
       }
     }
   }
 
-  async json<T = unknown>(target: string): Promise<T> {
-    const text = await this.get(target);
+  /** The site window is still starting: nothing reached SoundCloud, so asking again is safe. A refused command (a rule) is not that. */
+  private notReady(e: unknown): boolean {
+    if (!(e instanceof ApiError)) return false;
+    const early = e.code === 'no_auth' || e.code === 'no_bridge' || (e.code === 'call_failed' && !/not_allowed|bad_|unknown/.test(e.detail));
+    if (early && !this.answered) { this.misses++; this.lastMiss = e.detail || e.code; }
+    return early;
+  }
+
+  /** The first answer after the start goes to the log: how long it took and what was in the way. */
+  private ready() {
+    if (this.answered) return;
+    this.answered = true;
+    try {
+      this.t.diag?.({ code: `ok after=${Date.now() - this.born}ms misses=${this.misses} last=${this.lastMiss || 'none'}`, attempt: 1, outcome: 'ready', signedIn: null });
+    } catch { /* the log is a help, never a failure */ }
+  }
+
+  /**
+   * The app's own player's two writes to the account (api-bridge.js): a played track and a like. Plain numbers only.
+   * A write is not repeated by itself: only the wait for the page to be ready is (so a like never happens twice).
+   */
+  async write(op: { kind: 'play'; trackId: number } | { kind: 'like'; userId: number; trackId: number; on: boolean }): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.request((id) => ['apiWrite', op.kind === 'play' ? [id, 'play', op.trackId] : [id, 'like', op.userId, op.trackId, op.on]], op.kind === 'like');
+        return;
+      } catch (e) {
+        if (this.notReady(e) && attempt < READY_TRIES) { await this.sleep(500); continue; }
+        throw e;
+      }
+    }
+  }
+
+  async json<T = unknown>(target: string, urgent = false): Promise<T> {
+    const text = await this.get(target, urgent);
     try { return JSON.parse(text) as T; } catch { throw new ApiError('bad_json'); }
   }
 
