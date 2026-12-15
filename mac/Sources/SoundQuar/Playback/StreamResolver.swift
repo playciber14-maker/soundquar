@@ -10,12 +10,11 @@ struct Transcoding: Equatable {
 }
 
 enum StreamError: LocalizedError, Equatable {
-    case noMedia, previewOnly, noPlayableFormat, badAddress
+    case noMedia, noPlayableFormat, badAddress
 
     var errorDescription: String? {
         switch self {
         case .noMedia: return "SoundCloud не дал адрес звука для этого трека."
-        case .previewOnly: return "Для этого трека доступен только отрывок."
         case .noPlayableFormat: return "Нет подходящего формата звука."
         case .badAddress: return "SoundCloud вернул неверный адрес потока."
         }
@@ -24,12 +23,17 @@ enum StreamError: LocalizedError, Equatable {
 
 /// Finds the address of a track's stream (stage M2). It reads the track and asks for the address the same way the
 /// site's own player does, through the logged-in page (`SCApi`): no token is read, kept or written by this class.
-/// Only full tracks that AVPlayer plays are accepted; previews and other formats fail with a clear error, so the
-/// caller can fall back to the site's player.
+/// A full stream AVPlayer plays is taken first; with none, the 30-second preview (a Go+ track without the subscription).
+/// Other formats fail with a clear error, and the player skips the track.
 enum StreamPick {
-    /// Lower is better. nil = AVPlayer cannot play it (Ogg/Opus, encrypted or unknown protocols).
+    /// Lower is better. nil = AVPlayer cannot play it (Ogg/Opus, encrypted or unknown protocols). A preview counts only when
+    /// nothing full is playable.
     static func rank(_ t: Transcoding) -> Int? {
-        if t.snipped { return nil }
+        guard let r = formatRank(t) else { return nil }
+        return t.snipped ? 100 + r : r
+    }
+
+    private static func formatRank(_ t: Transcoding) -> Int? {
         let mime = t.mime.lowercased()
         if mime.contains("ogg") || mime.contains("opus") { return nil }
         switch t.proto {
@@ -50,7 +54,7 @@ enum StreamPick {
     static func choose(_ list: [Transcoding]) throws -> Transcoding {
         if list.isEmpty { throw StreamError.noMedia }
         if let best = list.compactMap({ t in rank(t).map { (t, $0) } }).min(by: { $0.1 < $1.1 })?.0 { return best }
-        throw list.allSatisfy({ $0.snipped }) ? StreamError.previewOnly : StreamError.noPlayableFormat
+        throw StreamError.noPlayableFormat
     }
 
     /// Reads `media.transcodings` of a track's JSON.
@@ -72,13 +76,19 @@ enum StreamPick {
     }
 }
 
+/// A stream address and whether it is only the 30-second preview.
+struct StreamSource: Equatable {
+    var url: URL
+    var preview = false
+}
+
 @MainActor
 final class StreamResolver {
     private let api: SCApi
     init(api: SCApi) { self.api = api }
 
-    /// The stream address of track `id`. Asked again for every try: the address is signed and can expire.
-    func streamURL(trackId id: Int) async throws -> URL {
+    /// The stream of track `id`. Asked again for every try: the address is signed and can expire.
+    func stream(trackId id: Int) async throws -> StreamSource {
         guard let track = try await api.get("/tracks/\(id)") as? [String: Any] else { throw SCApi.ApiError.badResponse }
         let pick = try StreamPick.choose(StreamPick.transcodings(of: track))
         let target = StreamPick.requestURL(pick, authorization: track["track_authorization"] as? String)
@@ -86,6 +96,8 @@ final class StreamResolver {
               let s = reply["url"] as? String, let url = URL(string: s), url.scheme == "https",
               url.host?.hasSuffix("soundcloud.cloud") == true || url.host?.hasSuffix("sndcdn.com") == true || url.host?.hasSuffix("soundcloud.com") == true
         else { throw StreamError.badAddress }
-        return url
+        return StreamSource(url: url, preview: pick.snipped)
     }
+
+    func streamURL(trackId id: Int) async throws -> URL { try await stream(trackId: id).url }
 }

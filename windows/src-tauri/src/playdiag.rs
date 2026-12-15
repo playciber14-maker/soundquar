@@ -24,9 +24,8 @@ pub struct DiagIn {
     pub code: String,
     /// 1 = the first try, 2 = the try after the reload.
     pub attempt: u8,
-    /// "retry" (a reload and a second try follow), "failed" (the end), "retry_ok" (the second try worked),
-    /// "timeout" (the page never answered). The own player (0.7.1): "history", "like", "engine_start",
-    /// "engine_retry", "engine_site" (the track went to the site).
+    /// "timeout" (the start never ended), "history", "like", "engine_start", "engine_retry", "engine_skip"
+    /// (0.8.0: the track could not be played and was skipped), "ready". The site's start results are gone with 0.8.0.
     pub outcome: String,
     pub signed_in: Option<bool>,
 }
@@ -43,7 +42,7 @@ pub struct EnvInfo {
 }
 
 pub fn outcome_ok(s: &str) -> bool {
-    matches!(s, "retry" | "failed" | "retry_ok" | "timeout" | "history" | "like" | "engine_start" | "engine_retry" | "engine_site" | "ready")
+    matches!(s, "timeout" | "history" | "like" | "engine_start" | "engine_retry" | "engine_skip" | "ready")
 }
 
 /// Cleans a text that came from the page: control characters become spaces (a new line is kept), every
@@ -206,7 +205,7 @@ mod tests {
         }
     }
     fn din(code: &str) -> DiagIn {
-        DiagIn { code: code.into(), attempt: 1, outcome: "retry".into(), signed_in: Some(true) }
+        DiagIn { code: code.into(), attempt: 1, outcome: "engine_skip".into(), signed_in: Some(true) }
     }
 
     #[test]
@@ -235,7 +234,7 @@ mod tests {
             &din("not_started {\"pressed\":\"a.playButton\",\"how\":\"script\"} {\"frames\":[\"iframe w.soundcloud.com 1x1\"]} https://soundcloud.com/a/b"),
             1_796_380_800,
         );
-        assert!(e.starts_with("=== 2026-12-04T10:40:00Z | SoundQuar 0.6.2 | attempt 1 | retry ==="));
+        assert!(e.starts_with("=== 2026-12-04T10:40:00Z | SoundQuar 0.6.2 | attempt 1 | engine_skip ==="));
         for want in ["code: not_started", "signed in: yes", "windows: Microsoft Windows [Version 10.0.22631.4890]", "webview2: 131.0.2903.112", "scale: site 1.25, main 1.25", "\"pressed\":\"a.playButton\""] {
             assert!(e.contains(want), "{want} in {e}");
         }
@@ -246,7 +245,7 @@ mod tests {
     #[test]
     fn entry_survives_a_hostile_text() {
         let mut d = din("x\n=== 2000-01-01T00:00:00Z | fake ===\n\u{0}\u{1b}[31m");
-        d.outcome = "failed".into();
+        d.outcome = "engine_skip".into();
         d.signed_in = None;
         let e = format_entry(&env(), &d, 0);
         assert!(e.contains("signed in: unknown"));
@@ -304,8 +303,11 @@ mod tests {
 
     #[test]
     fn only_known_outcomes() {
-        for o in ["retry", "failed", "retry_ok", "timeout", "history", "like", "engine_start", "engine_retry", "engine_site", "ready"] {
+        for o in ["timeout", "history", "like", "engine_start", "engine_retry", "engine_skip", "ready"] {
             assert!(outcome_ok(o));
+        }
+        for o in ["retry", "failed", "retry_ok", "engine_site"] {
+            assert!(!outcome_ok(o), "{o}: the site's starts are gone");
             assert_eq!(scrub(o, 12), o, "the header must not cut the word");
         }
         assert!(!outcome_ok("") && !outcome_ok("started") && !outcome_ok("RETRY"));
@@ -313,9 +315,9 @@ mod tests {
 
     #[test]
     fn reads_the_window_message() {
-        let d: DiagIn = serde_json::from_str(r#"{"code":"no_button {}","attempt":2,"outcome":"failed","signedIn":false}"#).unwrap();
-        assert_eq!((d.attempt, d.outcome.as_str(), d.signed_in), (2, "failed", Some(false)));
-        let d: DiagIn = serde_json::from_str(r#"{"code":"x","attempt":1,"outcome":"retry","signedIn":null}"#).unwrap();
+        let d: DiagIn = serde_json::from_str(r#"{"code":"http_404 {}","attempt":2,"outcome":"engine_skip","signedIn":false}"#).unwrap();
+        assert_eq!((d.attempt, d.outcome.as_str(), d.signed_in), (2, "engine_skip", Some(false)));
+        let d: DiagIn = serde_json::from_str(r#"{"code":"x","attempt":1,"outcome":"timeout","signedIn":null}"#).unwrap();
         assert_eq!(d.signed_in, None);
     }
 }

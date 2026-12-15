@@ -7,15 +7,15 @@ import { FakeApi, FakeEngine, httpError, track } from './testkit';
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
 function rig() {
-  const api = new FakeApi(), engine = new FakeEngine(), lines: [string, string, number][] = [], fallbacks: string[] = [];
+  const api = new FakeApi(), engine = new FakeEngine(), lines: [string, string, number][] = [];
   const log: NativeLog = (o, c, a) => lines.push([o, c, a]);
   let t = 1000;
   const pb = new NativePlayback({
-    api, engine, emit: () => undefined, fallback: (u) => fallbacks.push(u), now: () => t, sleep: async () => undefined,
+    api, engine, emit: () => undefined, now: () => t, sleep: async () => undefined,
     account: makeBackends(api, log), log,
   });
   const of = (kind: string) => lines.filter((l) => l[0] === kind);
-  return { api, engine, pb, lines, of, fallbacks, wait: (ms: number) => { t += ms; } };
+  return { api, engine, pb, lines, of, wait: (ms: number) => { t += ms; } };
 }
 
 describe('the log of the own player', () => {
@@ -53,14 +53,13 @@ describe('the log of the own player', () => {
     expect(r.of('engine_start')).toEqual([]);
   });
 
-  it('writes every retry and the hand-over to the site with its reason', async () => {
+  it('writes every retry and the skip of the track with its reason', async () => {
     const r = rig();
     r.api.failures['/tracks/1'] = [httpError(500), httpError(502), httpError(503), httpError(504)];
     r.pb.playTracks([track(1)], 1);
     await flush();
     expect(r.of('engine_retry')).toEqual([['engine_retry', 'http_500', 1], ['engine_retry', 'http_502', 2], ['engine_retry', 'http_503', 3]]);
-    expect(r.of('engine_site')).toEqual([['engine_site', 'http_504', 4]]);
-    expect(r.fallbacks).toHaveLength(1);
+    expect(r.of('engine_skip')).toEqual([['engine_skip', 'http_504', 4]]);
   });
 
   it('writes a start timeout, a stall and an engine failure', async () => {
@@ -74,7 +73,7 @@ describe('the log of the own player', () => {
     await flush();
     r.engine.emit('loading'); r.engine.emit('failed', 7, 200, { message: 'no sound device', permanent: true });
     expect(r.of('engine_retry').map((l) => l[1])).toEqual(['start_timeout position=0s', 'stall position=7s']);
-    expect(r.of('engine_site').map((l) => l[1])).toEqual(['engine_failed no sound device position=7s']);
+    expect(r.of('engine_skip').map((l) => l[1])).toEqual(['engine_failed no sound device position=7s']);
   });
 
   it('writes the answer to a like', async () => {
@@ -93,7 +92,7 @@ describe('the log of the own player', () => {
 
   it('a log that throws does not stop the music', async () => {
     const api = new FakeApi(), engine = new FakeEngine();
-    const pb = new NativePlayback({ api, engine, emit: () => undefined, fallback: () => undefined, sleep: async () => undefined, log: () => { throw new Error('disk'); } });
+    const pb = new NativePlayback({ api, engine, emit: () => undefined, sleep: async () => undefined, log: () => { throw new Error('disk'); } });
     pb.playTracks([track(1)], 1);
     await flush();
     expect(() => { engine.emit('loading'); engine.emit('playing', 0); }).not.toThrow();

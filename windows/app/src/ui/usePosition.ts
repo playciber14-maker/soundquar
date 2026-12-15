@@ -1,9 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { PlayerStore } from '../lib/store';
+import type { PlayerLike } from '../lib/mini';
 import { displayPosition } from '../lib/player';
 
 /** The position in seconds, smooth between the site's reports. Only the components that call it redraw. */
-export function usePosition(s: PlayerStore, hz: number) {
+export function usePosition(s: Pick<PlayerLike, 'subscribeClock' | 'getClock'>, hz: number) {
   const clock = useSyncExternalStore(s.subscribeClock, s.getClock);
   const [pos, setPos] = useState(() => displayPosition(clock.position, clock.at, Date.now(), clock.playing, clock.duration));
   useEffect(() => {

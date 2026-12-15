@@ -1,6 +1,6 @@
 # SoundQuar для Windows
 
-Клиент SoundCloud для Windows на Tauri 2 + React. Музыку играет сам сайт soundcloud.com в окне за краем экрана, поверх него нарисован свой интерфейс. Неофициальное приложение, не связано с SoundCloud.
+Клиент SoundCloud для Windows на Tauri 2 + React. С 0.8.0 музыку играет собственный движок приложения (Rust, `native-engine/`). Сайт soundcloud.com живёт в скрытом окне за краем экрана только для входа и данных аккаунта, поверх него нарисован свой интерфейс. Неофициальное приложение, не связано с SoundCloud.
 
 ## Сборка установщика на Mac (кросс-сборка)
 
@@ -17,10 +17,10 @@ npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
 
 ## Устройство
 
-- окно `main`: `dist/index.html` (кнопки проверки, отчёт);
+- окно `main`: интерфейс (`app/`, React);
 - окно `site`: soundcloud.com за краем экрана, внутри `hooks/api-bridge.js` (из Mac-версии) и `hooks/site.js`;
-- сайту разрешена только команда `sq_post` (`capabilities/site.json`);
-- настоящие клики: `Input.dispatchMouseEvent` через DevTools-протокол WebView2 (`site_click` в `src/lib.rs`).
+- сайту разрешена только команда `sq_post` (`capabilities/site.json`); приложение может сказать сайту только pause, setVolume, resend, apiGet, apiWrite (`src/rules.rs`);
+- звук: свой движок `native-engine/` (HLS fMP4 AAC, два выхода для плавного перехода), команды через `src/engine.rs`.
 
 ## W1 (0.1.0): interface shell and player
 - `app/`: React + TypeScript + Vite + Tailwind + Motion. `npm --prefix app test` (Vitest), `npm --prefix app run build`.
@@ -57,3 +57,9 @@ npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
 - **Site look**: `app/src/themes/*.css` (copied from the Mac app) + `lib/sitestyle.ts`; Rust `src/sitestyle.rs` and `hooks/style.js` apply it to the site window; own CSS in `%APPDATA%\SoundQuar\custom.css`; API path log (off by default) in `%LOCALAPPDATA%\SoundQuar\Logs\api-paths.log`, only paths and parameter names.
 - **Differences from Mac**: Windows has no Hoefler Text, Menlo, Andale Mono, so Georgia/Cambria/Consolas are used; `hide-site-player.css` is not used (the site window is off screen); rendering engine is WebView2, so it is the same colours, shapes and layout, not the same pixels.
 - Preview in a browser (`app/dist` + `python3 -I -m http.server`): `?page=home|catalog|library|history|settings`, `?n=500`, `?titlebar=1`, `?splash`; the style is chosen in Settings (`localStorage` key `sq.preset`).
+
+## 0.7.3–0.8.0: own player only
+- The own engine is the only player (no beta setting). The site never plays: it is paused and silenced if it starts; `site_click` and real clicks are gone.
+- Links and playlists open through the API (`app/src/lib/native/open.ts`). Go+ previews play, unplayable tracks are skipped (5 in a row stop), no sound device stops with a message, an expired address is fetched again at the same place (`app/src/lib/native/playback.ts`).
+- Smooth transition between tracks (Settings → «Воспроизведение», off by default, 1–12 s): two engines, equal-power fade (`native-engine/src/duo.rs`).
+- Sleep timer (`app/src/lib/sleep.ts`), mini player card (Ctrl+Shift+M) and small window (Ctrl+Alt+M, `src-tauri/src/mini.rs`); tray and media keys go to the own player (`app/src/lib/keys.ts`).

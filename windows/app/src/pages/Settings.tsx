@@ -6,10 +6,11 @@ import { PageHeading } from '../ui/PageHead';
 import { PresetCard } from '../ui/PresetCard';
 import { useDesign } from '../ui/design';
 import { EFFECTS, PRESETS, PRESET_IDS, pageHead } from '../lib/design';
-import { apiLogSet, customCssRead, discordConfig, inTauri, revealFile, setCloseToTray, siteOpen, siteShow } from '../lib/tauri';
+import { apiLogSet, customCssRead, discordConfig, inTauri, miniConfig, miniOpen, revealFile, setCloseToTray, siteOpen, siteShow } from '../lib/tauri';
+import { MINI_HOTKEY_TEXT, loadMiniSettings, saveMiniSettings, type MiniSettings } from '../lib/mini';
 import { webStorage } from '../lib/store';
 import { loadCloseToTray, saveCloseToTray } from '../lib/traysetting';
-import { loadNative, saveNative } from '../lib/native/setting';
+import { CROSSFADE_DEFAULT, CROSSFADE_MAX, CROSSFADE_MIN, loadCrossfade, saveCrossfade } from '../lib/native/setting';
 import { isValidClientId, loadDiscord, saveDiscord } from '../lib/discord';
 import { SITE_THEMES } from '../lib/sitestyle';
 import { loadApiLog, saveApiLog } from '../lib/apilog';
@@ -49,8 +50,8 @@ export function Settings({ store: s, library }: { store: PlayerStore; library: L
   const v = useSyncExternalStore(s.subscribeView, s.getView);
   const { preset, setPreset, effects, setEffects } = useDesign();
   const [cleared, setCleared] = useState(false);
-  const [native, setNative] = useState(() => loadNative(webStorage()));
-  const toggleNative = () => { const on = !native; saveNative(webStorage(), on); setNative(on); };
+  const [fade, setFade] = useState(() => loadCrossfade(webStorage()));
+  const changeFade = (seconds: number) => { saveCrossfade(webStorage(), seconds); setFade(loadCrossfade(webStorage())); };
   const [toTray, setToTray] = useState(() => loadCloseToTray(webStorage()));
   const [discord, setDiscord] = useState(() => loadDiscord(webStorage()));
   const [discordId, setDiscordId] = useState(discord.clientId);
@@ -65,6 +66,10 @@ export function Settings({ store: s, library }: { store: PlayerStore; library: L
   const changeApiLog = () => { const on = !apiLog; setApiLog(on); saveApiLog(webStorage(), on); void apiLogSet(on).catch(() => undefined); };
   // In a browser preview there is no file: the editor is filled once from the file inside the app.
   useEffect(() => { if (inTauri()) void customCssRead().then((f) => { if (f) { customFile.modified = f.modified; ss.set({ customCSS: f.text }); } }).catch(() => undefined); }, [ss]);
+  const [mini, setMini] = useState(() => loadMiniSettings(webStorage()));
+  const [hotkeyOk, setHotkeyOk] = useState(true);
+  const applyMini = (m: MiniSettings) => { setMini(m); saveMiniSettings(webStorage(), m); void miniConfig(m.onTop, m.hotkey).then(setHotkeyOk, () => setHotkeyOk(false)); };
+  useEffect(() => { const m = loadMiniSettings(webStorage()); void miniConfig(m.onTop, m.hotkey).then(setHotkeyOk, () => undefined); }, []);
   const changeTray = () => { const on = !toTray; setToTray(on); saveCloseToTray(webStorage(), on); void setCloseToTray(on).catch(() => undefined); };
   return (
     <div className="mx-auto flex max-w-4xl flex-col gap-4 px-8 py-6">
@@ -124,13 +129,13 @@ export function Settings({ store: s, library }: { store: PlayerStore; library: L
         </Row>
       </Card>
       <Card title="Аккаунт">
-        <Row label="Вход в SoundCloud" hint="Откроется окно сайта: войди в аккаунт, потом закрой его. Музыка продолжит играть в скрытом окне.">
+        <Row label="Вход в SoundCloud" hint="Откроется окно сайта: войди в аккаунт, потом закрой его. Музыку играет само приложение, окно сайта ей не нужно.">
           <Btn onClick={() => siteOpen('/')}>Войти / открыть сайт</Btn>
         </Row>
         <Row label="Спрятать окно сайта"><Btn onClick={() => siteShow(false)}>Спрятать</Btn></Row>
       </Card>
       <Card title="Воспроизведение">
-        <Row label="Громкость" hint="Громкость SoundQuar: сайт и этот регулятор не мешают друг другу.">
+        <Row label="Громкость" hint="Громкость SoundQuar. Общую громкость Windows она не меняет.">
           <div className="flex items-center gap-3">
             <input type="range" min={0} max={100} value={volumePercent(v.volume)} aria-label="Громкость"
               onChange={(e) => s.setVolume(Number(e.target.value) / 100)} className="w-40 accent-accent" />
@@ -144,8 +149,17 @@ export function Settings({ store: s, library }: { store: PlayerStore; library: L
           </button>
         </Row>
         {inTauri() && (
-          <Row label="Играть в приложении (бета)" hint="Музыку играет само приложение, а не скрытое окно сайта: запуск трека не зависит от вёрстки сайта. Если трек так не открылся (отрывок Go+, закрытый или региональный), его сыграет сайт. Действует со следующего запуска трека. Лайки и история прослушиваний записываются в твой аккаунт, как на сайте.">
-            <Switch on={native} label="Играть в приложении (бета)" onClick={toggleNative} />
+          <Row label="Плавный переход между треками" hint="Конец одного трека плавно сменяется началом следующего. Не применяется, если трек короткий, он последний в очереди или адрес следующего ещё не получен: тогда трек просто заканчивается.">
+            <div className="flex items-center gap-3">
+              {fade > 0 && (
+                <label className="flex items-center gap-2 text-xs text-ink-3">
+                  <input type="range" min={CROSSFADE_MIN} max={CROSSFADE_MAX} step={1} value={fade} aria-label="Длительность перехода, секунд"
+                    onChange={(e) => changeFade(Number(e.target.value))} className="w-28 accent-accent" />
+                  <span className="w-8 tabular-nums">{fade} с</span>
+                </label>
+              )}
+              <Switch on={fade > 0} label="Плавный переход между треками" onClick={() => changeFade(fade > 0 ? 0 : CROSSFADE_DEFAULT)} />
+            </div>
           </Row>
         )}
       </Card>
@@ -159,6 +173,16 @@ export function Settings({ store: s, library }: { store: PlayerStore; library: L
           </Row>
         </Card>
       )}
+      <Card title="Мини-плеер">
+        <Row label="Поверх всех окон" hint="Маленькое окно плеера остаётся над другими программами. Открыть его: кнопка в карточке мини-плеера (Ctrl+Shift+M в окне SoundQuar) или пункт в трее.">
+          <Switch on={mini.onTop} label="Мини-плеер поверх всех окон" onClick={() => applyMini({ ...mini, onTop: !mini.onTop })} />
+        </Row>
+        <Row label={`Открывать по ${MINI_HOTKEY_TEXT} из любой программы`}
+          hint={mini.hotkey && !hotkeyOk ? `${MINI_HOTKEY_TEXT} уже занято другой программой: сочетание не работает. Закройте ту программу и включите переключатель снова.` : 'Повторное нажатие закрывает мини-плеер.'}>
+          <Switch on={mini.hotkey} label={`Открывать мини-плеер по ${MINI_HOTKEY_TEXT}`} onClick={() => applyMini({ ...mini, hotkey: !mini.hotkey })} />
+        </Row>
+        {inTauri() && <Row label="Открыть мини-плеер сейчас"><Btn onClick={() => void miniOpen().catch(() => undefined)}>Открыть</Btn></Row>}
+      </Card>
       <Card title="Discord">
         <Row label="Показывать в Discord" hint="Название, автор и таймер трека в вашей активности Discord, с обложкой и кнопкой со ссылкой на трек. На паузе статус пропадает.">
           <button type="button" role="switch" aria-checked={discord.enabled} aria-label="Показывать в Discord" onClick={() => applyDiscord(!discord.enabled, discordId)}
@@ -197,7 +221,7 @@ export function Settings({ store: s, library }: { store: PlayerStore; library: L
             <Switch on={apiLog} label="Журнал запросов API" onClick={changeApiLog} />
           </Row>
           <div><Btn onClick={() => { void revealFile('log').catch(() => undefined); }}>Показать журнал в Проводнике</Btn></div>
-          <Row label="Журнал запуска треков" hint="Если трек не запустился, подробности записываются в файл play-diag.txt: версии программ, размеры и названия элементов страницы, без адресов треков и личных данных. Свой плеер (бета) пишет туда же время запуска, причины отката на сайт и ответ на запись истории и лайков. Пришли этот файл, если нужно разобраться.">
+          <Row label="Журнал запуска треков" hint="Плеер записывает в файл play-diag.txt время запуска треков, повторы, причины пропуска трека и ответ на запись истории и лайков: без адресов треков и личных данных. Пришли этот файл, если нужно разобраться.">
             <Btn onClick={() => { void revealFile('logs').catch(() => undefined); }}>Открыть папку журналов</Btn>
           </Row>
         </Card>
@@ -208,7 +232,7 @@ export function Settings({ store: s, library }: { store: PlayerStore; library: L
         </Row>
       </Card>
       <Card title="О приложении">
-        <Row label="SoundQuar для Windows" hint="Версия 0.7.0 (бета). Неофициальный клиент: музыку играет сайт SoundCloud, а при включённой настройке «Играть в приложении» — само приложение.">
+        <Row label="SoundQuar для Windows" hint="Версия 0.8.0. Неофициальный клиент SoundCloud: музыку играет само приложение, вход и данные аккаунта — через сайт SoundCloud. Лайки и история прослушиваний записываются в твой аккаунт.">
           {inTauri() && <Btn onClick={() => { window.location.href = '/diag.html'; }}>Диагностика</Btn>}
         </Row>
       </Card>

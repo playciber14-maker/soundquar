@@ -10,6 +10,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     let nowPlaying = NowPlayingBridge()
     let themes = ThemeManager()
     let navigation = NavigationModel()
+    let mini = MiniPlayer()
     private let apiLog = ApiDebugLog()
     let api = SCApi()
     lazy var library = LibraryModel(api: api)
@@ -50,11 +51,16 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         nowPlaying.attach(to: webView)
         nowPlaying.configureNative(api: api)
         nowPlaying.onLikeChanged = { [weak self] t, on in self?.library.noteLike(t, on: on) }
+        nowPlaying.siteVisible = { [weak self] in
+            guard let self else { return false }
+            return self.navigation.page == .web && self.window.isVisible && !self.mini.cardOpen
+        }
+        navigation.onPlayLink = { [weak self] url in self?.nowPlaying.playLink(url) }
         navigation.attach(webView)
         navigation.playlists = playlist
         api.attach(to: webView)
         window.contentView = NSHostingView(rootView: RootView(
-            nav: navigation, theme: themes, webView: webView, api: api, library: library, catalog: catalog, home: home, playlist: playlist, player: nowPlaying, presence: nowPlaying.presence,
+            nav: navigation, theme: themes, webView: webView, api: api, library: library, catalog: catalog, home: home, playlist: playlist, player: nowPlaying, presence: nowPlaying.presence, mini: mini,
             motion: motion, ambience: ambience, pulse: pulse,
             onDiscordChange: { (NSApp.delegate as? AppDelegate)?.applyDiscordSettings() },
             onDebugChange: { [weak self] in
@@ -70,7 +76,16 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.backgroundColor = NSColor(hex: SQDesign.tokens.sidebarBottom)
         webView.underPageBackgroundColor = NSColor(hex: SQDesign.tokens.contentBottom)
         // The site ignores the mouse while a native page covers it (no stray tooltips or cursors).
-        pageWatch = navigation.$page.sink { [weak self] page in self?.webView.passive = page != .web }
+        pageWatch = navigation.$page.combineLatest(mini.$cardOpen).sink { [weak self] page, card in self?.webView.passive = page != .web || card }
+        mini.showMain = { [weak self] in self?.show() }
+        mini.snapshot = { [weak self] done in
+            guard let self, let view = self.window.contentView else { done(nil); return }
+            WindowSnapshot.take(view, site: self.navigation.page == .web ? self.webView : nil, done: done)
+        }
+        mini.makeContent = { [weak self] in
+            guard let self else { return NSView() }
+            return MiniHostingView(rootView: MiniPlayerWindowView(player: self.nowPlaying, theme: self.themes, ambience: self.ambience, mini: self.mini))
+        }
         webView.navigationDelegate = self
         webView.uiDelegate = self
     }

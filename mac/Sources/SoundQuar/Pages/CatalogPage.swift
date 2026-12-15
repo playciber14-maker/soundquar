@@ -57,11 +57,10 @@ struct CatalogPage: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { searchFocused = true }
     }
 
-    private func play(_ url: URL?) { player.play(url) { nav.openURL($0) } }
-    /// A whole playlist, album, mix or chart (the app's own player when it is on, the site's player otherwise).
-    private func playPlaylist(_ r: PlaylistRef) { player.playPlaylist(r) { nav.openURL($0) } }
-    /// Plays `t` and then the rest of `list` (the app's own player; the site's player when that is off).
-    private func play(_ t: Track, in list: [Track]) { player.play(t, in: list) { nav.openURL($0) } }
+    /// A whole playlist, album, mix or chart.
+    private func playPlaylist(_ r: PlaylistRef) { player.playPlaylist(r) }
+    /// Plays `t` and then the rest of `list`.
+    private func play(_ t: Track, in list: [Track]) { player.play(t, in: list) }
 
     private func runTopBarQuery() {
         guard let q = nav.takeCatalogQuery() else { return }

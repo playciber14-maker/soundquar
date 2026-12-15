@@ -6,6 +6,7 @@ struct SettingsPage: View {
     @ObservedObject var theme: ThemeManager
     // Not observed: pages only call it. Observing it re-drew every kept page on each page switch (2026-11-27).
     let nav: NavigationModel
+    @ObservedObject var mini: MiniPlayer
     @EnvironmentObject private var motion: MotionGate
     let api: SCApi
     @State private var cacheCleared = false
@@ -16,8 +17,10 @@ struct SettingsPage: View {
     @State private var discordEnabled = Prefs.discordEnabled
     @State private var discordID = Prefs.discordClientID
     @State private var debugApi = ApiDebugLog.enabled
-    @State private var nativePlayback = Prefs.nativePlayback
     @State private var continueAfterList = Prefs.continueAfterList
+    @State private var crossfade = Prefs.crossfadeSeconds
+    @State private var miniOnTop = Prefs.miniOnTop
+    @State private var miniHotKey = Prefs.miniHotKey
     @State private var dataCheck = ""
     @State private var checking = false
 
@@ -30,6 +33,7 @@ struct SettingsPage: View {
                 header
                 appearanceCard
                 cssCard
+                miniCard
                 discordCard
                 advancedCard
             }
@@ -206,6 +210,29 @@ struct SettingsPage: View {
         }
     }
 
+    // MARK: Mini player
+
+    private var miniCard: some View {
+        SettingsCard(title: "МИНИ-ПЛЕЕР", symbol: "pip", accent: accent) {
+            VStack(alignment: .leading, spacing: 18) {
+                SettingRow(title: "Поверх всех окон",
+                           detail: "Отдельное окошко с плеером остаётся над окнами других программ.",
+                           accent: accent) {
+                    Toggle("", isOn: $miniOnTop)
+                        .onChange(of: miniOnTop) { _, v in Prefs.miniOnTop = v; mini.applyLevel() }
+                }
+                SettingRow(title: "Открывать по ⌃⌥⌘M из любой программы",
+                           detail: mini.hotKeyWorks ? "Сочетание открывает и закрывает окошко, даже когда SoundQuar не впереди."
+                                                    : "Не работает: macOS не отдала это сочетание, возможно, его заняла другая программа.",
+                           accent: accent) {
+                    Toggle("", isOn: $miniHotKey)
+                        .onChange(of: miniHotKey) { _, v in Prefs.miniHotKey = v; mini.applyHotKey() }
+                }
+                PillButton(title: "Открыть окошко", symbol: "pip.enter", accent: accent, filled: false) { mini.openWindow() }
+            }
+        }
+    }
+
     // MARK: Discord
 
     private var discordCard: some View {
@@ -247,6 +274,11 @@ struct SettingsPage: View {
         }
     }
 
+    private func setCrossfade(_ seconds: Int) {
+        Prefs.crossfadeSeconds = seconds
+        crossfade = Prefs.crossfadeSeconds
+    }
+
     private func applyDiscord() {
         Prefs.discordClientID = discordID
         onDiscordChange()
@@ -257,17 +289,29 @@ struct SettingsPage: View {
     private var advancedCard: some View {
         SettingsCard(title: "ДОПОЛНИТЕЛЬНО", symbol: "wrench.and.screwdriver", accent: accent) {
             VStack(alignment: .leading, spacing: 18) {
-                SettingRow(title: "Играть в приложении (бета)",
-                           detail: "Музыку играет само приложение, а не скрытый сайт. Действует со следующего запущенного трека. Лайк в плеере тоже ставится приложением, плейлисты, альбомы, миксы и чарты играет оно же. Если трек не удалось сыграть самому, он запустится через сайт.",
-                           accent: accent) {
-                    Toggle("", isOn: $nativePlayback)
-                        .onChange(of: nativePlayback) { _, v in Prefs.nativePlayback = v }
-                }
                 SettingRow(title: "Продолжать после конца списка",
-                           detail: "Когда список закончился, приложение, которое играет само, ставит похожие треки (как это делает сайт). Если выключить, воспроизведение остановится на последнем треке. Только для режима «Играть в приложении».",
+                           detail: "Когда список закончился, приложение ставит похожие треки (как это делает сайт). Если выключить, воспроизведение остановится на последнем треке.",
                            accent: accent) {
                     Toggle("", isOn: $continueAfterList)
                         .onChange(of: continueAfterList) { _, v in Prefs.continueAfterList = v }
+                }
+                SettingRow(title: "Плавный переход между треками",
+                           detail: "Конец одного трека плавно сменяется началом следующего. Не применяется, если трек короткий, он последний в очереди, вы перемотали его к самому концу или адрес следующего ещё не получен: тогда трек просто заканчивается.",
+                           accent: accent) {
+                    HStack(spacing: 10) {
+                        if crossfade > 0 {
+                            Slider(value: Binding(get: { Double(crossfade) }, set: { setCrossfade(Int($0.rounded())) }),
+                                   in: Double(Crossfade.minSeconds)...Double(Crossfade.maxSeconds), step: 1)
+                                .frame(width: 120)
+                                .accessibilityLabel("Длительность перехода, секунд")
+                            Text("\(crossfade) с")
+                                .font(.sq(12.5)).monospacedDigit()
+                                .foregroundStyle(Palette.textSecondary)
+                                .frame(width: 34, alignment: .trailing)
+                        }
+                        Toggle("", isOn: Binding(get: { crossfade > 0 }, set: { setCrossfade($0 ? Crossfade.defaultSeconds : 0) }))
+                            .accessibilityLabel("Плавный переход между треками")
+                    }
                 }
                 SettingRow(title: "Журнал запросов API",
                            detail: "Для отладки. Записываются только пути запросов, названия параметров и полей ответа самого сайта. Значения, токены, cookies и заголовки не пишутся. Страница перезагрузится.",

@@ -17,8 +17,11 @@ export class FakeEngine implements EnginePort {
   volumes: number[] = [];
   seeks: number[] = [];
   failLoad: Error | null = null;
+  crossfades: { url: string; seconds: number }[] = [];
+  failCrossfade: Error | null = null;
   private cbs = new Set<(e: EngineEvent) => void>();
   async load(url: string, startAt: number, autoplay: boolean) { this.calls.push('load'); if (this.failLoad) throw this.failLoad; this.loads.push({ url, startAt, autoplay }); }
+  async crossfade(url: string, seconds: number) { this.calls.push('crossfade'); if (this.failCrossfade) throw this.failCrossfade; this.crossfades.push({ url, seconds }); }
   async play() { this.calls.push('play'); }
   async pause() { this.calls.push('pause'); }
   async seek(s: number) { this.calls.push('seek'); this.seeks.push(s); }

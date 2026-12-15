@@ -1,10 +1,14 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { PlayerStore, type Transport } from './lib/store';
 import { NativeTransport } from './lib/native/transport';
 import { tauriEngine } from './lib/native/engine';
-import { loadNative } from './lib/native/setting';
-import { discordConfig, discordUpdate, inTauri, mediaUpdate, setCloseToTray, siteOpen, tauriTransport } from './lib/tauri';
+import { loadCrossfade } from './lib/native/setting';
+import { makeResolver } from './lib/native/open';
+import { discordConfig, discordUpdate, emitApp, inTauri, listenApp, mediaUpdate, miniConfig, miniOpen, setCloseToTray, siteOpen, tauriTransport } from './lib/tauri';
+import { applyMiniCommand, loadMiniSettings, parseMiniCommand, relaySnapshots } from './lib/mini';
+import { handlePlayerKey } from './lib/keys';
+import { MiniOverlay } from './ui/MiniPlayer';
 import { webStorage } from './lib/store';
 import { loadCloseToTray } from './lib/traysetting';
 import { syncMedia } from './lib/media';
@@ -37,8 +41,8 @@ import { HomePage } from './pages/Home';
 import { PlaylistPage } from './pages/Playlist';
 
 function makeTransport(api: () => ApiClient): Transport {
-  // the app's own player (beta) stands in front of the site transport; it plays only when the setting is on
-  if (inTauri()) return new NativeTransport(tauriTransport(), { enabled: () => loadNative(webStorage()), engine: tauriEngine(), api });
+  // the app's own player stands in front of the site transport: it plays everything; the site is only the way to its API
+  if (inTauri()) return new NativeTransport(tauriTransport(), { crossfade: () => loadCrossfade(webStorage()), engine: tauriEngine(), api });
   const q = new URLSearchParams(location.search);
   return mockTransport({ playing: q.get('paused') === null, position: Number(q.get('pos') ?? 42), liked: q.get('liked') !== null });
 }
@@ -52,6 +56,7 @@ export function App() {
     const api = new ApiClient(transport);
     apiRef = api;
     const data = new DataApi(api);
+    if (real) store.useResolver(makeResolver(api, data));             // pasted addresses and playlist cards (native/open.ts)
     const disk = real ? idbStore() : new MemoryStore();
     const library = new LibraryModel(data, disk);
     const pool = new TrackPool(data);
@@ -82,6 +87,26 @@ export function App() {
     return syncDiscord(store, (i) => { void discordUpdate(i).catch(() => undefined); });
   }, [store]);
   useEffect(() => { void setCloseToTray(loadCloseToTray(webStorage())).catch(() => undefined); }, []);
+  // The tray and the media keys (tray.rs, media.rs): to the own player while it plays, to the site otherwise (lib/keys.ts).
+  useEffect(() => listenApp('player-key', (x) => { handlePlayerKey(store, x); }), [store]);
+
+  // The mini player: the card here (over a blurred background) and the small window over other programs (lib/mini.ts).
+  const [card, setCard] = useState(() => new URLSearchParams(location.search).has('card'));
+  const closeCard = useCallback(() => setCard(false), []);
+  const detach = useCallback(() => { setCard(false); void miniOpen().catch(() => store.showNotice('Не удалось открыть мини-плеер.')); }, [store]);
+  useEffect(() => {
+    if (!inTauri()) return undefined;
+    const m = loadMiniSettings(webStorage());
+    void miniConfig(m.onTop, m.hotkey).catch(() => undefined);
+    let relay: (() => void) | null = null;
+    const offs = [
+      listenApp('mini-hello', () => { relay?.(); relay = relaySnapshots(store, (snap) => { void emitApp('mini', 'mini-state', snap).catch(() => undefined); }); }),
+      listenApp('mini-closed', () => { relay?.(); relay = null; }),
+      listenApp('mini-command', (x) => { const c = parseMiniCommand(x); if (c) applyMiniCommand(store, c); }),
+      listenApp('mini-back', () => setCard(true)),
+    ];
+    return () => { offs.forEach((f) => f()); relay?.(); };
+  }, [store]);
 
   // The Catalog's "from your taste" rows follow the Library's genre fingerprint (previews keep their invented rows).
   const lib = useSyncExternalStore(library.subscribe, library.getView);
@@ -123,7 +148,7 @@ export function App() {
     else if (nav.page === 'catalog') void catalog.refresh();
     else if (nav.page === 'home') void home.update(homeInput(true));
   };
-  useShortcuts({ store, focusSearch, goTo, back: walk(nav.back), forward: walk(nav.forward) });
+  useShortcuts({ store, focusSearch, goTo, back: walk(nav.back), forward: walk(nav.forward), mini: () => setCard((c) => !c) });
   const openList = (r: PlaylistRef) => { remember(); for (const k of [...scrolls.current.keys()]) if (k > nav.at) scrolls.current.delete(k); nav.openPlaylist(r); };
 
   return (
@@ -131,7 +156,7 @@ export function App() {
       <div className="flex h-full flex-col">
         {(inTauri() || q.has('titlebar')) && <TitleBar />}
         <SiteStyleSync />
-        <div className="flex min-h-0 flex-1">
+        <div className="relative flex min-h-0 flex-1">
           <Sidebar page={nav.page} onGo={goTo} onSearch={focusSearch} />
           <div className="relative isolate flex min-w-0 flex-1 flex-col bg-gradient-to-b from-content-top to-content-bottom">
             <LiveBackdrop tint={tint} />
@@ -152,8 +177,9 @@ export function App() {
                 </motion.div>
               </AnimatePresence>
             </main>
-            <PlayerBar store={store} waveformFor={waveformFor} />
+            <PlayerBar store={store} waveformFor={waveformFor} onMini={() => setCard(true)} />
           </div>
+          <MiniOverlay s={store} open={card} onClose={closeCard} onDetach={detach} />
         </div>
       </div>
     </MotionConfig>

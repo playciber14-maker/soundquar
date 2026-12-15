@@ -65,9 +65,8 @@ struct HomePage: View {
                      topArtists: library.topArtists, force: force)
     }
 
-    private func play(_ url: URL?) { player.play(url) { nav.openURL($0) } }
-    /// Plays `t` and then the rest of `list` (the app's own player; the site's player when that is off).
-    private func play(_ t: Track, in list: [Track]) { player.play(t, in: list) { nav.openURL($0) } }
+    /// Plays `t` and then the rest of `list`.
+    private func play(_ t: Track, in list: [Track]) { player.play(t, in: list) }
 
     private func samePath(_ a: URL?, _ b: URL?) -> Bool {
         guard let a, let b else { return false }
@@ -192,8 +191,8 @@ struct HomePage: View {
                 }
                 HStack(spacing: 14) {
                     ActionButton(title: "Плыть по течению", symbol: "play.fill", accent: accent) {
-                        if Prefs.nativePlayback, let first = model.mixTracks.first { play(first, in: model.mixTracks) }
-                        else if let mix = model.mix { play(mix.permalinkURL) } else if let t { play(t.permalinkURL) }
+                        if let first = model.mixTracks.first { play(first, in: model.mixTracks) }
+                        else if let mix = model.mix { player.playPlaylist(PlaylistRef(mix)) } else if let t { play(t, in: [t]) }
                     }
                     .disabled(model.mix == nil && t == nil)
                     ClockLabel(clock: player.clock, live: live, staticDuration: staticDuration)

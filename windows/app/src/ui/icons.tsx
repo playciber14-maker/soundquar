@@ -27,3 +27,7 @@ export const External = mk(<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a
 export const Search = mk(<><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></>);
 export const User = mk(<><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></>);
 export const Upload = mk(<><path d="M12 16V4M7 9l5-5 5 5" /><path d="M5 20h14" /></>);
+export const Moon = mk(<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" />);
+export const Mini = mk(<><rect x="3" y="5" width="18" height="14" rx="2" /><rect x="11.5" y="11.5" width="7" height="5" rx="1" fill="currentColor" stroke="none" /></>);
+export const Close = mk(<path d="M6 6l12 12M18 6L6 18" />);
+export const Expand = mk(<path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" />);

@@ -10,6 +10,7 @@ import { Sprite } from './ornaments';
 import { useDesign } from './design';
 import { siteOpen } from '../lib/tauri';
 import * as I from './icons';
+import { SleepButton } from './MiniPlayer';
 
 function useView(s: PlayerStore) { return useSyncExternalStore(s.subscribeView, s.getView); }
 
@@ -72,7 +73,7 @@ function IconBtn({ label, on, disabled, onClick, children }: { label: string; on
 const pathOf = (u: string) => { try { return new URL(u).pathname; } catch { return '/'; } };
 
 /** The floating player panel at the bottom of the page (Mac: PlayerBar). Only while a track is loaded. */
-export function PlayerBar({ store: s, waveformFor }: { store: PlayerStore; waveformFor: (trackUrl: string) => Promise<number[]> }) {
+export function PlayerBar({ store: s, waveformFor, onMini }: { store: PlayerStore; waveformFor: (trackUrl: string) => Promise<number[]>; onMini: () => void }) {
   const v = useView(s);
   const { preset } = useDesign();
   const t = v.track;
@@ -99,7 +100,7 @@ export function PlayerBar({ store: s, waveformFor }: { store: PlayerStore; wavef
               </IconBtn>
             )}
             <div className="min-w-1.5 flex-1" />
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-4 max-[1000px]:gap-2">
               <IconBtn label={v.shuffleWanted ? 'Перемешивание включено: выключить' : 'Играть вперемешку'} on={v.shuffleWanted} disabled={!t.canShuffle} onClick={() => s.setShuffle(!v.shuffleWanted)}>
                 <I.Shuffle size={17} />
               </IconBtn>
@@ -114,16 +115,18 @@ export function PlayerBar({ store: s, waveformFor }: { store: PlayerStore; wavef
                 </motion.button>
               </div>
               <IconBtn label="Следующий" onClick={() => s.next()}><I.Next size={17} fill /></IconBtn>
-              <div className="size-[30px]" />
+              <SleepButton s={s} />
             </div>
             <div className="min-w-1.5 flex-1" />
-            <div className="flex w-[250px] items-center justify-end gap-1.5">
+            {/* narrow windows (860-1000 px): the percent hides and the slider shortens, so the track name keeps its room */}
+            <div className="flex w-[250px] items-center justify-end gap-1.5 max-[1000px]:w-auto">
               <IconBtn label={v.muted ? 'Включить звук' : 'Выключить звук'} onClick={() => s.toggleMute()}>
                 {v.muted || v.volume === 0 ? <I.VolumeOff size={16} /> : <I.Volume size={16} />}
               </IconBtn>
               <input type="range" min={0} max={100} value={shownVolume} aria-label="Громкость SoundQuar" title="Громкость SoundQuar"
-                onChange={(e) => s.setVolume(Number(e.target.value) / 100)} className="h-1 w-24 cursor-pointer accent-accent" />
-              <span className="font-label w-10 text-[11px] tabular-nums text-ink-2">{shownVolume}%</span>
+                onChange={(e) => s.setVolume(Number(e.target.value) / 100)} className="h-1 w-20 cursor-pointer accent-accent max-[1000px]:w-14" />
+              <span className="font-label w-10 text-[11px] tabular-nums text-ink-2 max-[1000px]:hidden">{shownVolume}%</span>
+              <IconBtn label="Мини-плеер (Ctrl+Shift+M)" onClick={onMini}><I.Mini size={16} /></IconBtn>
               <IconBtn label="Открыть трек на сайте" onClick={() => void siteOpen(pathOf(t.url))}><I.External size={15} /></IconBtn>
             </div>
           </div>

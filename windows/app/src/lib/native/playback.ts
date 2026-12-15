@@ -7,7 +7,7 @@ import type { SiteState } from '../player';
 import type { EngineEvent, EnginePort } from './engine';
 import { PlayQueue } from './queue';
 import { errorCode, type Backends, type NativeLog } from './backends';
-import { StreamError, resolveStream } from './stream';
+import { StreamError, resolveStreamInfo, type Stream } from './stream';
 
 /** Pauses before the 1st..4th try to get a stream address and start it (the Mac ladder), and the other numbers of the Mac player. */
 export const LADDER_MS = [0, 300, 800, 2000];
@@ -17,21 +17,40 @@ export const STALE_AFTER_MS = 600_000;        // after a pause this long the sig
 export const MAX_RECOVERIES = 3;              // reloads of a broken stream in a row
 const RECOVERY_RESET_S = 10;                  // a stream that played this long after a reload counts as healthy again
 export const AHEAD_TTL_MS = 300_000;          // how long the address of the next track, got in advance, is trusted
+/** The next track is started this many seconds before the fade is due, because it takes a moment to make its first sound (2-3.5 s on a real PC). */
+export const CROSSFADE_LEAD_S = 4;
+const CROSSFADE_LAST_S = 1;                   // closer to the end than this, the track just ends
+/** Tracks skipped in a row (could not be played) before the player stops and says so, instead of running through a whole list. */
+export const MAX_SKIPS = 5;
+
+export const NOTICE_PREVIEW = 'Трек Go+: играет 30-секундный отрывок.';
+export const NOTICE_NO_DEVICE = 'Нет устройства вывода звука. Подключи наушники или колонки и нажми «Играть».';
+export const NOTICE_TOO_MANY = `Подряд не удалось сыграть ${MAX_SKIPS} треков. Проверь интернет и нажми «Играть» или выбери другой трек.`;
+
+/** Why a track could not be played, in words for the person. */
+export function skipReason(code: string): string {
+  if (/no_format|unsupported/.test(code)) return 'этот формат звука не поддерживается';
+  if (/no_media/.test(code)) return 'у трека нет звука';
+  if (/http_404/.test(code)) return 'трек удалён';
+  if (/http_403|http_451/.test(code)) return 'трек закрыт или недоступен в твоей стране';
+  return 'не загрузился';
+}
+const isDeviceError = (code: string) => code.includes('no_sound_device');
 
 export interface PlaybackDeps {
   api: Pick<ApiClient, 'json'>;
   engine: EnginePort;
   /** Messages for the player store (a SiteState, or {playResult}). */
   emit(m: unknown): void;
-  /** Hands a track to the site's player (the address of its page). */
-  fallback(permalink: string): void;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
   /** Account features: likes, play report, more tracks after the queue. Without them the heart is hidden and the queue just ends. */
   account?: Backends;
-  /** The log file: how long a start took, why a try failed, why a track went to the site. */
+  /** The log file: how long a start took, why a try failed, why a track was skipped. */
   log?: NativeLog;
+  /** Seconds of smooth transition between tracks (a crossfade); 0 or missing = off. Read while a track plays, so a change counts at once. */
+  crossfade?: () => number;
 }
 
 /** Errors for which asking again cannot help: the track is closed, a preview, in another format, or there is no sound device. */
@@ -52,9 +71,12 @@ export class NativePlayback {
   private wantPlaying = false;
   private fresh = false;                        // the engine has reported the stream we loaded (not an old one)
   private recoveries = 0;
-  private ahead: { id: number; at: number; url: string | null } | null = null;   // the next track's address
+  private ahead: { id: number; at: number; stream: Stream | null } | null = null;   // the next track's stream
+  private skips = 0;                            // tracks skipped in a row (could not be played)
+  private heardId: number | null = null;        // the track that has really made sound (a 403 after that is an expired address)
+  private previewNoticed: number | null = null; // the track the "Go+ preview" message was shown for
   private usedAhead = false;                    // the stream now loading came from `ahead`
-  private timing: { from: number; address: number; attempt: number } | null = null;   // the start that is being measured
+  private timing: { from: number; address: number; attempt: number; fade: boolean } | null = null;   // the start that is being measured
   private recoveryBase = 0;
   private pausedAt: number | null = null;
   private reportStart = false;
@@ -89,6 +111,7 @@ export class NativePlayback {
     if (!t) return;
     this.active = true;
     this.recoveries = 0;
+    this.skips = 0;
     this.reportStart = true;
     this.begin(t, 0, true);
   }
@@ -124,7 +147,7 @@ export class NativePlayback {
     this.publish();
   }
 
-  /** Something else (the site's player) takes over: stop the sound and forget the session. */
+  /** Stops the sound and forgets the session. */
   stop() { this.deactivate(); }
 
   republish() { if (this.active) this.publish(); }
@@ -134,6 +157,7 @@ export class NativePlayback {
     if (!this.track) return;
     this.cancelMore();
     if (this.status === 'ended') { this.begin(this.track, 0, true); return; }
+    if (this.status === 'failed') { this.recoveries = 0; this.skips = 0; this.begin(this.track, this.position, true); return; }     // stopped after a failure: try again
     if (this.pausedAt !== null && this.now() - this.pausedAt > STALE_AFTER_MS) {      // the address may be dead: a new one, same place
       this.recoveries = 0;
       this.begin(this.track, this.position, true);
@@ -178,8 +202,9 @@ export class NativePlayback {
   }
 
   // ---- one try to play a track ----------------------------------------------------------------------
-  private begin(track: Track, startAt: number, autoplay: boolean) {
+  private begin(track: Track, startAt: number, autoplay: boolean, fade?: { stream: Stream; seconds: number }) {
     const g = ++this.gen;
+    if (this.track?.id !== track.id) this.heardId = null;
     this.cancelMore();
     this.track = track;
     this.reported = null;
@@ -193,41 +218,75 @@ export class NativePlayback {
     this.usedAhead = false;
     this.fresh = false;                       // events of the stream that is still playing do not count any more
     this.clearTimers();
-    this.timing = autoplay ? { from: this.now(), address: 0, attempt: 1 } : null;
-    void this.d.engine.stop().catch(() => undefined);
+    this.timing = autoplay ? { from: this.now(), address: 0, attempt: 1, fade: !!fade } : null;
+    if (!fade) void this.d.engine.stop().catch(() => undefined);     // a crossfade keeps the old sound going: the engine fades it itself
     this.publish();
     this.refreshLiked(track);
     if (autoplay) this.startTimer = setTimeout(() => { if (g === this.gen) this.failed(false, 'start_timeout'); }, START_TIMEOUT_MS);
-    void this.open(track, startAt, autoplay, g);
+    void this.open(track, startAt, autoplay, g, fade);
   }
 
-  private async open(track: Track, startAt: number, autoplay: boolean, g: number) {
+  private async open(track: Track, startAt: number, autoplay: boolean, g: number, fade?: { stream: Stream; seconds: number }) {
     for (let attempt = 0; attempt < LADDER_MS.length; attempt++) {
       if (LADDER_MS[attempt] > 0) await this.sleep(LADDER_MS[attempt]);
       if (g !== this.gen) return;
       try {
-        const early = attempt === 0 ? this.takeAhead(track.id) : null;
-        const url = early ?? await resolveStream(this.d.api, track.id);
+        const early = attempt === 0 ? (fade?.stream ?? this.takeAhead(track.id)) : null;
+        const stream = early ?? await resolveStreamInfo(this.d.api, track.id);
         if (g !== this.gen) return;
+        const url = stream.url;
         this.usedAhead = early !== null;
+        if (stream.preview && this.previewNoticed !== track.id) { this.previewNoticed = track.id; this.d.emit({ notice: NOTICE_PREVIEW }); }
         if (this.timing) { this.timing.address = this.now() - this.timing.from; this.timing.attempt = attempt + 1; }
         await this.d.engine.volume(this.volume);
+        if (fade && attempt === 0) {
+          try { await this.d.engine.crossfade(url, fade.seconds); return; }
+          catch { if (g !== this.gen) return; }        // no second sound output or the like: a plain start (the old sound stops)
+        }
         await this.d.engine.load(url, startAt, autoplay);
         return;
       } catch (e) {
         if (g !== this.gen) return;
-        if (isHopeless(e) || attempt === LADDER_MS.length - 1) { this.handOver(errorCode(e), attempt + 1); return; }
+        if (isHopeless(e) || attempt === LADDER_MS.length - 1) { this.skip(errorCode(e), attempt + 1); return; }
         this.log('engine_retry', errorCode(e), attempt + 1);
       }
     }
   }
 
-  /** The site's player takes this track (its own page address); the queue of the app is dropped. */
-  private handOver(reason: string, attempt: number) {
+  /**
+   * This track cannot be played (0.8.0: the site no longer plays anything): a message and the next track of the queue.
+   * With no sound device, after MAX_SKIPS skips in a row, or at the end of the queue the player stops on this track instead:
+   * the bar shows it paused, and "Play" tries it again.
+   */
+  private skip(reason: string, attempt: number) {
     const t = this.track;
-    this.log('engine_site', reason, attempt);
-    this.deactivate();
-    if (t?.permalinkUrl) this.d.fallback(t.permalinkUrl);
+    if (!t) return;
+    this.log('engine_skip', reason, attempt);
+    if (isDeviceError(reason)) { this.halt(NOTICE_NO_DEVICE); return; }
+    this.skips++;
+    const what = `Не удалось сыграть «${t.title || 'без названия'}»: ${skipReason(reason)}.`;
+    if (this.skips >= MAX_SKIPS) { this.halt(NOTICE_TOO_MANY); return; }
+    const n = this.queue.next();
+    if (!n) { this.halt(what); return; }
+    this.d.emit({ notice: `${what} Включаю следующий.` });
+    this.recoveries = 0;
+    this.begin(n, 0, true);
+  }
+
+  /** Stops on the current track with a message (the session stays: "Play" tries the track again). */
+  private halt(notice: string) {
+    this.gen++;
+    this.cancelMore();
+    this.clearTimers();
+    this.timing = null;
+    this.status = 'failed';
+    this.fresh = false;                       // the engine's "idle" after the stop must not replace this state
+    this.wantPlaying = false;
+    this.ahead = null;
+    if (this.reportStart) { this.reportStart = false; this.d.emit({ playResult: 'started' }); }   // the start is over (the bar stops waiting)
+    void this.d.engine.stop().catch(() => undefined);
+    this.d.emit({ notice });
+    this.publish();
   }
 
   private deactivate() {
@@ -240,7 +299,8 @@ export class NativePlayback {
     void this.d.engine.stop().catch(() => undefined);
   }
 
-  /** A try broke: load the same track again from where it stood, up to MAX_RECOVERIES times in a row; then the site. */
+  /** A try broke: load the same track again from where it stood, up to MAX_RECOVERIES times in a row; then the track is skipped.
+   *  A 403/404 after the track has already sounded is an expired signed address (long mixes): a new one, same place. */
   private failed(permanent: boolean, reason: string) {
     if (!this.track) return;
     const at = `${reason} position=${Math.round(this.position)}s`;
@@ -249,7 +309,8 @@ export class NativePlayback {
       this.begin(this.track, this.position, this.wantPlaying);
       return;
     }
-    if (permanent || this.recoveries >= MAX_RECOVERIES) { this.handOver(at, this.recoveries + 1); return; }
+    const expired = permanent && this.heardId === this.track.id && /http_40[34]/.test(reason);
+    if ((permanent && !expired) || this.recoveries >= MAX_RECOVERIES) { this.skip(at, this.recoveries + 1); return; }
     this.recoveries++;
     this.log('engine_retry', at, this.recoveries);
     this.begin(this.track, this.position, this.wantPlaying);
@@ -278,12 +339,15 @@ export class NativePlayback {
     if (e.status === 'playing') {
       if (this.startTimer) { clearTimeout(this.startTimer); this.startTimer = undefined; }
       if (this.timing) {
-        this.log('engine_start', `ok address=${this.timing.address}ms total=${this.now() - this.timing.from}ms${this.usedAhead ? ' ahead' : ''}`, this.timing.attempt);
+        this.log('engine_start', `ok address=${this.timing.address}ms total=${this.now() - this.timing.from}ms${this.usedAhead ? ' ahead' : ''}${this.timing.fade ? ' fade' : ''}`, this.timing.attempt);
         this.timing = null;
       }
       if (this.reportStart) { this.reportStart = false; this.d.emit({ playResult: 'started' }); }
       if (e.position - this.recoveryBase > RECOVERY_RESET_S) this.recoveries = 0;
+      this.heardId = this.track.id;
+      this.skips = 0;
       this.prepareNext();
+      this.maybeCrossfade();
       if (this.reported !== this.track.id) { this.reported = this.track.id; this.d.account?.report(this.track); }
     }
     if (e.status === 'failed') { this.failed(e.error?.permanent ?? false, `engine_failed ${e.error?.message ?? ''}`.trim()); return; }
@@ -295,16 +359,39 @@ export class NativePlayback {
   private prepareNext() {
     const n = this.queue.upcoming[0];
     if (!n || (this.ahead?.id === n.id && this.now() - this.ahead.at < AHEAD_TTL_MS)) return;
-    const entry: NonNullable<NativePlayback['ahead']> = { id: n.id, at: this.now(), url: null };
+    const entry: NonNullable<NativePlayback['ahead']> = { id: n.id, at: this.now(), stream: null };
     this.ahead = entry;
-    void resolveStream(this.d.api, n.id, false).then((url) => { entry.url = url; }, () => undefined);
+    void resolveStreamInfo(this.d.api, n.id, false).then((s) => { entry.stream = s; }, () => undefined);
   }
 
-  private takeAhead(id: number): string | null {
+  /** For the sleep timer: how many seconds before the end of this track the next one will start (the same conditions as
+   *  maybeCrossfade, without the address check: that one is fetched in the background); 0 when the track simply ends. */
+  crossfadeLead(): number {
+    const seconds = this.d.crossfade?.() ?? 0;
+    if (!(seconds >= 0.5) || !this.track || !this.queue.upcoming[0] || this.duration < seconds * 2 + CROSSFADE_LEAD_S) return 0;
+    return seconds + CROSSFADE_LEAD_S;
+  }
+
+  /** Near the end of a track, with the next one's address known: starts the next one under it (the engine does the fade). */
+  private maybeCrossfade() {
+    const seconds = this.d.crossfade?.() ?? 0;
+    if (!(seconds >= 0.5) || !this.wantPlaying || !this.track || this.duration < seconds * 2 + CROSSFADE_LEAD_S) return;
+    const left = this.duration - this.position;
+    if (left > seconds + CROSSFADE_LEAD_S || left < CROSSFADE_LAST_S) return;
+    const n = this.queue.upcoming[0], a = this.ahead;
+    if (!n || !a || a.id !== n.id || !a.stream || this.now() - a.at >= AHEAD_TTL_MS) return;       // without the address ready, the track just ends
+    const next = this.queue.next();
+    if (!next) return;
+    this.ahead = null;
+    this.recoveries = 0;
+    this.begin(next, 0, true, { stream: a.stream, seconds });
+  }
+
+  private takeAhead(id: number): Stream | null {
     const a = this.ahead;
     if (!a || a.id !== id) return null;
     this.ahead = null;
-    return this.now() - a.at < AHEAD_TTL_MS ? a.url : null;
+    return this.now() - a.at < AHEAD_TTL_MS ? a.stream : null;
   }
 
   private ended() {

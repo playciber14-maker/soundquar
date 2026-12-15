@@ -1,0 +1,113 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { RemotePlayer, applyMiniCommand, loadMiniSettings, parseMiniCommand, relaySnapshots, saveMiniSettings, snapshotOf, type MiniCommand, type MiniSnapshot } from './mini';
+import { PlayerStore, type KeyValue, type Transport } from './store';
+import { EMPTY_STATE, type SiteState } from './player';
+
+function mem(): KeyValue & { data: Record<string, string> } {
+  const data: Record<string, string> = {};
+  return { data, get: (k) => (k in data ? data[k] : null), set: (k, v) => { data[k] = v; } };
+}
+
+describe('commands from the small window', () => {
+  test('the allowed ones pass', () => {
+    const ok: MiniCommand[] = [
+      { name: 'togglePlay' }, { name: 'next' }, { name: 'previous' }, { name: 'toggleLike' }, { name: 'sleepCancel' },
+      { name: 'seek', fraction: 0 }, { name: 'seek', fraction: 0.5 }, { name: 'seek', fraction: 1 },
+      { name: 'sleep', mode: { kind: 'endOfTrack' } }, { name: 'sleep', mode: { kind: 'minutes', minutes: 45 } },
+    ];
+    for (const c of ok) expect(parseMiniCommand(JSON.parse(JSON.stringify(c)))).toEqual(c);
+  });
+  test('anything else is refused, and extra fields are dropped', () => {
+    const bad = [
+      null, 1, 'next', {}, { name: 'playUrl', args: ['https://x'] }, { name: 'setVolume' }, { name: 'seek' }, { name: 'seek', fraction: 2 },
+      { name: 'seek', fraction: -0.1 }, { name: 'seek', fraction: '0.5' }, { name: 'seek', fraction: Number.NaN },
+      { name: 'sleep' }, { name: 'sleep', mode: { kind: 'minutes', minutes: 7 } }, { name: 'sleep', mode: { kind: 'minutes', minutes: '15' } },
+      { name: 'sleep', mode: { kind: 'forever' } }, { name: 'constructor' }, { name: '__proto__' },
+    ];
+    for (const b of bad) expect(parseMiniCommand(b), JSON.stringify(b)).toBe(null);
+    expect(parseMiniCommand({ name: 'next', evil: 'x' })).toEqual({ name: 'next' });
+  });
+});
+
+describe('the main window side', () => {
+  class FakeTransport implements Transport {
+    calls: { name: string; args?: unknown[] }[] = [];
+    private cbs = new Set<(m: unknown) => void>();
+    call(name: string, args?: unknown[]) { this.calls.push({ name, args }); return Promise.resolve(); }
+    onMessage(cb: (m: unknown) => void) { this.cbs.add(cb); return () => { this.cbs.delete(cb); }; }
+    emit(m: unknown) { this.cbs.forEach((c) => c(m)); }
+  }
+  const track = (o: Partial<SiteState> = {}): SiteState => ({ ...EMPTY_STATE, title: 'Song', artist: 'Art', url: 'https://soundcloud.com/a/song', duration: 120, position: 5, canLike: true, ...o });
+  let t: FakeTransport, s: PlayerStore;
+  beforeEach(() => { vi.useFakeTimers(); t = new FakeTransport(); s = new PlayerStore(t, mem()); });
+  afterEach(() => { s.dispose(); vi.useRealTimers(); });
+
+  test('commands run on the player like its own buttons', () => {
+    t.emit(track({ playing: true }));
+    applyMiniCommand(s, { name: 'togglePlay' });
+    applyMiniCommand(s, { name: 'next' });
+    applyMiniCommand(s, { name: 'seek', fraction: 0.25 });
+    applyMiniCommand(s, { name: 'toggleLike' });
+    expect(t.calls.filter((c) => c.name !== 'setVolume').map((c) => [c.name, c.args])).toEqual([
+      ['command', ['pause']], ['command', ['next']], ['seekTo', [0.25]], ['toggleLike', undefined],
+    ]);
+    applyMiniCommand(s, { name: 'sleep', mode: { kind: 'minutes', minutes: 30 } });
+    expect(s.getSleep().label).toBe('30 м');
+    applyMiniCommand(s, { name: 'sleepCancel' });
+    expect(s.getSleep().mode).toBe(null);
+  });
+  test('the small window gets a snapshot at once and after each change, and none after the stop', () => {
+    const got: MiniSnapshot[] = [];
+    const stop = relaySnapshots(s, (x) => got.push(x));
+    expect(got).toHaveLength(1);
+    t.emit(track());
+    expect(got.at(-1)!.view.track.title).toBe('Song');
+    expect(got.at(-1)!.canSleepWithTrack).toBe(true);
+    s.sleepStart({ kind: 'minutes', minutes: 15 });
+    expect(got.at(-1)!.sleep.label).toBe('15 м');
+    stop();
+    const n = got.length;
+    t.emit(track({ position: 9 }));
+    expect(got).toHaveLength(n);
+  });
+});
+
+describe('the small window side', () => {
+  const empty = { ...snapshotOfEmpty() };
+  function snapshotOfEmpty(): MiniSnapshot {
+    const s = new PlayerStore({ call: () => Promise.resolve(), onMessage: () => () => undefined }, mem());
+    const x = snapshotOf(s);
+    s.dispose();
+    return x;
+  }
+  test('commands go out; snapshots redraw only what changed', () => {
+    const sent: MiniCommand[] = [];
+    const r = new RemotePlayer((c) => sent.push(c), empty.view);
+    expect(r.ready).toBe(false);
+    let views = 0, clocks = 0, sleeps = 0;
+    r.subscribeView(() => views++); r.subscribeClock(() => clocks++); r.subscribeSleep(() => sleeps++);
+    const a: MiniSnapshot = { ...empty, view: { ...empty.view, hasTrack: true, track: { ...empty.view.track, title: 'A' } }, clock: { position: 1, at: 10, duration: 100, playing: true } };
+    r.receive(a);
+    expect([r.ready, views, clocks, sleeps]).toEqual([true, 1, 1, 0]);
+    r.receive({ ...a, view: JSON.parse(JSON.stringify(a.view)), clock: { ...a.clock, position: 2, at: 1010 } });   // only the position moved
+    expect([views, clocks, sleeps]).toEqual([1, 2, 0]);
+    r.receive({ ...a, clock: { ...a.clock, position: 2, at: 1010 }, sleep: { mode: { kind: 'minutes', minutes: 15 }, label: '15 м' }, canSleepWithTrack: true });
+    expect([views, clocks, sleeps]).toEqual([1, 2, 1]);
+    expect(r.getSleep().label).toBe('15 м');
+    expect(r.canSleepWithTrack()).toBe(true);
+    r.togglePlay(); r.seek(1.7); r.sleepStart({ kind: 'endOfTrack' }); r.sleepCancel();
+    expect(sent).toEqual([{ name: 'togglePlay' }, { name: 'seek', fraction: 1 }, { name: 'sleep', mode: { kind: 'endOfTrack' } }, { name: 'sleepCancel' }]);
+    for (const c of sent) expect(parseMiniCommand(c)).toEqual(c);           // everything it sends is accepted by the main window
+  });
+});
+
+describe('settings', () => {
+  test('on top and the shortcut are on until turned off', () => {
+    const kv = mem();
+    expect(loadMiniSettings(kv)).toEqual({ onTop: true, hotkey: true });
+    saveMiniSettings(kv, { onTop: false, hotkey: true });
+    expect(loadMiniSettings(kv)).toEqual({ onTop: false, hotkey: true });
+    saveMiniSettings(kv, { onTop: true, hotkey: false });
+    expect(loadMiniSettings(kv)).toEqual({ onTop: true, hotkey: false });
+  });
+});

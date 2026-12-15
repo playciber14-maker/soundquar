@@ -1,7 +1,7 @@
 import { listWith } from '../lib/native/queue';
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { PlayerStore } from '../lib/store';
-import { KIND_LABELS, startUrls, type PlaylistModel, type PlaylistRef } from '../lib/playlist';
+import { KIND_LABELS, type PlaylistModel, type PlaylistRef } from '../lib/playlist';
 import { compact, samePage, type Track } from '../lib/models';
 import { formatTime } from '../lib/player';
 import { siteOpen } from '../lib/tauri';
@@ -63,19 +63,14 @@ export function PlaylistPage({ model, playlist, player, view, onBack }: {
     if (v.remaining > 0 && !v.loadingMore && !v.moreError) void model.loadMore();
   }, [feeding, v.rows, v.remaining, v.loadingMore, v.moreError, v.state, v.query, model, player]);
   const track = (t: Track) => {
-    const [first, ...rest] = info ? startUrls(info, t) : [];
-    player.playTracks(t, listWith(t, v.rows.map((r) => r.track)), first ? [first, ...rest] : []);
-    setFeeding(player.nativeOn());
+    player.playTracks(t, listWith(t, v.rows.map((r) => r.track)));
+    setFeeding(true);
   };
-  const playAll = () => {
-    if (info?.permalinkUrl) { player.playCollection(info.permalinkUrl, v.rows.map((r) => r.track)); setFeeding(player.nativeOn()); }
-    else if (v.rows[0]) track(v.rows[0].track);
-  };
+  const playAll = () => { if (v.rows[0]) track(v.rows[0].track); };
   const isPlaying = (t: Track) => view.hasTrack && samePage(t.permalinkUrl, view.track.url);
   const loadedAll = v.remaining === 0 && v.state === 'ready';
   const duration = info?.durationMs ?? (loadedAll ? v.rows.reduce((a, r) => a + r.track.durationMs, 0) : null);
   const searching = v.query.trim().length > 0;
-  const needsNote = !!info && !(info.permalinkUrl ?? '').includes('/sets/');
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-6 px-8 py-6">
@@ -116,7 +111,6 @@ export function PlaylistPage({ model, playlist, player, view, onBack }: {
             placeholder="Найти в плейлисте: название или артист"
             className="mb-3 w-full max-w-md rounded-full border border-transparent bg-surface px-4 py-2 text-sm text-ink outline-none placeholder:text-ink-3 focus:border-accent/60"
           />
-          {needsNote && <p className="mb-2 text-xs text-ink-3">Это список без своей страницы на сайте: после выбранного трека дальше играет очередь сайта.</p>}
           {v.state === 'loading' && <p className="px-3 py-4 text-ink-2">Загружаю плейлист…</p>}
           <div>
             {v.rows.map((r) => <Row key={`${r.index}-${r.track.id}`} index={r.index} track={r.track} playing={isPlaying(r.track)} onPlay={track} />)}

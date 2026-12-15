@@ -217,6 +217,8 @@ enum VolumeMath {
     /// What the sound element gets (the same rule as volume-hook.js): SoundQuar's value; the site's
     /// own volume is not taken into account any more.
     static func effective(site: Double, app: Double, muted: Bool) -> Double { muted ? 0 : clamp(app) }
+    /// The user's volume with the sleep timer's fade on top.
+    static func output(volume: Double, muted: Bool, gain: Double) -> Double { muted ? 0 : clamp(volume) * clamp(gain) }
     static func percent(_ v: Double) -> Int { Int((clamp(v) * 100).rounded()) }
     static func symbol(volume: Double, muted: Bool) -> String {
         if muted || volume == 0 { return "speaker.slash.fill" }

@@ -6,7 +6,6 @@ import type { CatalogPlaylist } from './catalog';
 import type { TrackPool } from './catalog-model';
 import type { DataApi } from './data';
 import { parseTrack, type PlaylistItem, type Track } from './models';
-import { playlistRowUrl, trackInPlaylistUrl } from './player';
 
 type Json = Record<string, unknown>;
 const isObj = (x: unknown): x is Json => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -71,20 +70,6 @@ export function parsePlaylistDetail(j: unknown, ref: PlaylistRef): PlaylistInfo 
     durationMs: num(j.duration) ?? null,
     ids, full,
   };
-}
-
-/** Addresses to try, best first, to start `track` so that the playlist plays on after it in order. */
-export function startUrls(info: Pick<PlaylistInfo, 'permalinkUrl'>, track: Track): string[] {
-  if (!track.permalinkUrl) return [];
-  const out: string[] = [];
-  if (info.permalinkUrl && info.permalinkUrl.includes('/sets/')) {
-    const row = playlistRowUrl(track.permalinkUrl, info.permalinkUrl);
-    if (row) out.push(row);
-    const inside = trackInPlaylistUrl(track.permalinkUrl, info.permalinkUrl);
-    if (inside !== track.permalinkUrl) out.push(inside);
-  }
-  out.push(track.permalinkUrl);
-  return out;
 }
 
 export interface PlaylistRow { index: number; track: Track }

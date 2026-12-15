@@ -1,6 +1,6 @@
 // Finding the address of a track's stream for the app's own player (a port of the Mac StreamPick/StreamResolver).
-// The own engine plays only what E0 showed: HLS with AAC in fragmented MP4 ("aac_160k", "aac_96k"). Previews (30 s),
-// Go+ tracks and other formats are refused with a code, and the caller hands that track to the site's player.
+// The own engine plays only what E0 showed: HLS with AAC in fragmented MP4 ("aac_160k", "aac_96k"). A Go+ track that only
+// offers its 30-second preview plays that preview (0.8.0); other formats are refused with a code and the player skips the track.
 import type { ApiClient } from '../api';
 
 export interface Transcoding { url: string; preset: string; proto: string; mime: string; snipped: boolean }
@@ -44,6 +44,17 @@ export function choose(list: Transcoding[]): Transcoding {
   throw new StreamError(list.every((t) => t.snipped) ? 'preview_only' : 'no_format');
 }
 
+/** The best stream to play: the full track when there is one, else its preview (a Go+ track for a listener without Go+). */
+export function pick(list: Transcoding[]): { t: Transcoding; preview: boolean } {
+  try { return { t: choose(list), preview: false }; } catch (e) {
+    if (!(e instanceof StreamError) || e.code !== 'preview_only') throw e;
+  }
+  let best: Transcoding | null = null, bestRank = Infinity;
+  for (const t of list) { const r = rank({ ...t, snipped: false }); if (t.snipped && r !== null && r < bestRank) { best = t; bestRank = r; } }
+  if (best) return { t: best, preview: true };
+  throw new StreamError('no_format');
+}
+
 /** The transcoding address with the track's authorisation appended, the way the site does it. */
 export function requestTarget(t: Transcoding, authorization: string | undefined): string {
   if (!authorization) return t.url;
@@ -74,17 +85,25 @@ export function rememberMedia(track: unknown, now = Date.now()) {
 }
 export function forgetMedia() { known.clear(); }
 
-async function addressOf(api: Pick<ApiClient, 'json'>, track: unknown, urgent: boolean): Promise<string> {
-  const pick = choose(transcodingsOf(track));
+/** A stream to play: its signed address, and whether it is only the 30-second preview of the track. */
+export interface Stream { url: string; preview: boolean }
+
+async function addressOf(api: Pick<ApiClient, 'json'>, track: unknown, urgent: boolean): Promise<Stream> {
+  const chosen = pick(transcodingsOf(track));
   const auth = isObj(track) && typeof track.track_authorization === 'string' ? track.track_authorization : undefined;
-  const reply = await api.json<unknown>(requestTarget(pick, auth), urgent);
+  const reply = await api.json<unknown>(requestTarget(chosen.t, auth), urgent);
   const url = isObj(reply) ? reply.url : undefined;
   if (!streamAddressOk(url)) throw new StreamError('bad_address');
-  return url;
+  return { url, preview: chosen.preview };
 }
 
-/** The stream address of track `id`. The address is signed and can expire, so it is asked for again for every try. */
+/** The stream address of track `id` (see `resolveStreamInfo`). */
 export async function resolveStream(api: Pick<ApiClient, 'json'>, id: number, urgent = true, now = Date.now()): Promise<string> {
+  return (await resolveStreamInfo(api, id, urgent, now)).url;
+}
+
+/** The stream of track `id`. The address is signed and can expire, so it is asked for again for every try. */
+export async function resolveStreamInfo(api: Pick<ApiClient, 'json'>, id: number, urgent = true, now = Date.now()): Promise<Stream> {
   const seen = known.get(id);
   if (seen) {
     known.delete(id);                           // used once: a second try always reads the track anew

@@ -3,8 +3,8 @@ import type { PlayerStore } from '../lib/store';
 import type { Page } from './nav';
 
 /** The shortcuts of the Mac menu, with Ctrl instead of Command: Ctrl+K search, Ctrl+, settings, Ctrl+Alt+P play/pause,
- *  Ctrl+Right / Ctrl+Left next / previous, Alt+Left / Alt+Right back / forward. */
-export function useShortcuts(a: { store: PlayerStore; focusSearch: () => void; goTo: (p: Page) => void; back: () => void; forward: () => void }) {
+ *  Ctrl+Right / Ctrl+Left next / previous, Alt+Left / Alt+Right back / forward, Ctrl+Shift+M the mini player card. */
+export function useShortcuts(a: { store: PlayerStore; focusSearch: () => void; goTo: (p: Page) => void; back: () => void; forward: () => void; mini: () => void }) {
   const ref = useRef(a);
   ref.current = a;
   useEffect(() => {
@@ -15,6 +15,7 @@ export function useShortcuts(a: { store: PlayerStore; focusSearch: () => void; g
       if (e.ctrlKey && !e.altKey && !e.shiftKey && k === 'k') { e.preventDefault(); c.focusSearch(); return; }
       if (e.ctrlKey && !e.altKey && k === ',') { e.preventDefault(); c.goTo('settings'); return; }
       if (e.ctrlKey && e.altKey && k === 'p') { e.preventDefault(); c.store.togglePlay(); return; }
+      if (e.ctrlKey && e.shiftKey && !e.altKey && k === 'm') { e.preventDefault(); c.mini(); return; }
       if (typing) return;
       if (e.ctrlKey && !e.altKey && e.key === 'ArrowRight') { e.preventDefault(); c.store.next(); return; }
       if (e.ctrlKey && !e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); c.store.previous(); return; }

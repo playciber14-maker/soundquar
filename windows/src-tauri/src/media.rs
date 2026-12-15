@@ -1,6 +1,6 @@
 //! Windows' system media panel (SMTC: the volume flyout, the lock screen, the media keys).
 //! The app's own window tells what is playing (`media_update`, only title, artist, cover, time and
-//! play state); the panel's buttons come back as the same player commands the tray uses (rules.rs).
+//! play state); the panel's buttons come back as the same player commands the tray uses (tray.rs).
 
 use serde::Deserialize;
 
@@ -137,7 +137,6 @@ pub fn update(_app: &tauri::AppHandle, _info: &MediaInfo) {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::build_call;
     use serde_json::json;
 
     fn info(title: &str) -> MediaInfo {
@@ -176,9 +175,9 @@ mod tests {
         assert_eq!(d.position, 100.0);
     }
     #[test]
-    fn every_panel_button_becomes_a_command_the_checked_list_accepts() {
+    fn every_panel_button_becomes_a_player_command_the_tray_accepts() {
         for k in [Key::Play, Key::Pause, Key::Toggle, Key::Next, Key::Previous] {
-            assert!(build_call("command", &json!([key_command(k)])).is_ok(), "{k:?}");
+            assert!(crate::tray::is_key(key_command(k)), "{k:?}");
         }
     }
     #[test]

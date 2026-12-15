@@ -2,7 +2,8 @@
 //!
 //! Two windows:
 //! - "main": the app's own interface (app/dist, React); /diag.html is the W0 check page;
-//! - "site": soundcloud.com, kept off screen. The music plays there; our scripts run inside it.
+//! - "site": soundcloud.com, kept off screen: the signed-in session for the app's API reads and writes. Since 0.8.0 no
+//!   music plays there (the app's own player, engine.rs, plays everything); our scripts run inside it.
 //!
 //! The site window may call exactly one command, `sq_post` (see capabilities/site.json), which only
 //! forwards a small JSON message to the main window. Everything else is for the main window only.
@@ -10,37 +11,19 @@
 mod discord;
 mod engine;
 mod media;
+mod mini;
 mod playdiag;
 mod rules;
 mod sitestyle;
 mod tray;
 mod window;
 
-use rules::{build_call, click_kind_of, click_request, split_reload, ClickGrants, ClickKind, PendingPlay};
+use rules::build_call;
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
-
-/// Real-click permissions: the site page may ask for a click only right after the app's own window
-/// sent a command that needs one (see rules.rs).
-#[derive(Default)]
-struct Grants(Mutex<ClickGrants>);
-
-/// A start command that waits for the site page to finish loading (0.6.2, see rules.rs PendingPlay).
-#[derive(Default)]
-struct Pending(Mutex<PendingPlay>);
-
-/// Whether the site page has finished loading (set by the page-load handler). A start command sent
-/// while it is still loading would run on a page that has not got our scripts yet and be lost.
-#[derive(Default)]
-struct PageState {
-    loaded: AtomicBool,
-}
 
 const API_BRIDGE_JS: &str = include_str!("../hooks/api-bridge.js");
 const VOLUME_JS: &str = include_str!("../hooks/volume-hook.js");
@@ -57,12 +40,11 @@ fn site(app: &AppHandle) -> Result<WebviewWindow, String> {
     app.get_webview_window("site").ok_or_else(|| "site window missing".to_string())
 }
 
-/// From the soundcloud.com page: a small message (player state, play result, a report). Forwarded as
-/// data to the main window, which shows it as text only. A click request ({playClick:[x,y]} or
-/// {actionClick:[x,y]}) is not forwarded: it is carried out as a real click, but only if the app's own
-/// window asked for something that needs one a moment ago.
+/// From the soundcloud.com page: a small message (its player state, an API answer, a report). Forwarded as
+/// data to the main window, which reads it as data only. Since 0.8.0 the page may not ask for real mouse clicks
+/// ({playClick} / {actionClick}): the site never plays, so such a request is refused and not forwarded.
 #[tauri::command]
-async fn sq_post(app: AppHandle, grants: State<'_, Grants>, style: State<'_, sitestyle::SiteStyle>, payload: Value) -> Result<(), String> {
+async fn sq_post(app: AppHandle, style: State<'_, sitestyle::SiteStyle>, payload: Value) -> Result<(), String> {
     if payload.to_string().len() > 32_000 {
         return Err("too_big".into());
     }
@@ -71,85 +53,21 @@ async fn sq_post(app: AppHandle, grants: State<'_, Grants>, style: State<'_, sit
         style.log_api(&payload);
         return Ok(());
     }
-    if let Some((kind, x, y)) = click_request(&payload) {
-        let allowed = {
-            let mut g = grants.0.lock().map_err(|_| "lock")?;
-            g.take(kind, Instant::now())
-        };
-        if !allowed {
-            return Err("click_not_requested".into());
-        }
-        // The page waits for this answer (0.6.2): a refusal or a failed click is reported back to it, so it
-        // does not think a click was made when none was. The DevTools call waits for WebView2's answer, so it
-        // runs on a blocking thread, not on the window's thread.
-        let w = site(&app)?;
-        let done = tauri::async_runtime::spawn_blocking(move || do_click(&w, x, y)).await.map_err(|e| format!("click_thread {e}"))?;
-        return done.map(|_| ()).map_err(|e| format!("click_failed {e}"));
+    if payload.get("playClick").is_some() || payload.get("actionClick").is_some() {
+        return Err("click_not_allowed".into());
     }
     app.emit_to("main", "site-message", payload).map_err(|e| e.to_string())
 }
 
-/// A command of the app's own window for the player inside the site (play, seek, like, volume, ...).
-/// Only fixed names with checked arguments are accepted (rules.rs).
+/// A call of the app's own window into the site page: its API (apiGet, apiWrite), its sound kept at zero, a pause when
+/// it tries to play. Only fixed names with checked arguments are accepted (rules.rs).
 #[tauri::command]
-fn site_call(app: AppHandle, grants: State<'_, Grants>, page: State<'_, PageState>, name: String, args: Value) -> Result<(), String> {
-    // "reloadPlay": the one automatic retry of a start that failed (reload the site page, then start again).
-    let (reload, name) = split_reload(&name);
-    let js = build_call(name, &args)?;
-    let kind = click_kind_of(name);
-    if reload {
-        return reload_and_play(&app, js);
-    }
-    // A start while the page is still loading waits for the end of the load (the click permission is given then).
-    if kind == Some(ClickKind::Play) && !page.loaded.load(Ordering::SeqCst) {
-        return queue_play(&app, js, Duration::from_secs(8));
-    }
-    if let Some(kind) = kind {
-        grants.0.lock().map_err(|_| "lock")?.grant(kind, Instant::now());
-    }
+fn site_call(app: AppHandle, name: String, args: Value) -> Result<(), String> {
+    let js = build_call(&name, &args)?;
     site(&app)?.eval(&js).map_err(|e| e.to_string())
 }
 
-/// Keeps a start command until the site page has loaded. If the load handler never reports it, a timer runs it anyway.
-fn queue_play(app: &AppHandle, js: String, fallback: Duration) -> Result<(), String> {
-    let id = app.state::<Pending>().0.lock().map_err(|_| "lock")?.set(js, Instant::now());
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(fallback);
-        run_pending(&handle, Some(id));
-    });
-    Ok(())
-}
-
-/// Runs the waiting start command (if any, and not expired) with a fresh click permission.
-fn run_pending(app: &AppHandle, only: Option<u64>) {
-    if only.is_some() {
-        // the timer ran out: whatever the page reported, it has had its time
-        app.state::<PageState>().loaded.store(true, Ordering::SeqCst);
-    }
-    let js = match app.state::<Pending>().0.lock() {
-        Ok(mut p) => p.take(only, Instant::now()),
-        Err(_) => None,
-    };
-    let Some(js) = js else { return };
-    if let Ok(mut g) = app.state::<Grants>().0.lock() {
-        g.grant(ClickKind::Play, Instant::now());
-    }
-    if let Ok(w) = site(app) {
-        let _ = w.eval(&js);
-    }
-}
-
-/// The retry: the site page is loaded again from its front page (the state a fresh start of the app has),
-/// and the start command runs when that load has finished.
-fn reload_and_play(app: &AppHandle, js: String) -> Result<(), String> {
-    app.state::<PageState>().loaded.store(false, Ordering::SeqCst);
-    queue_play(app, js, Duration::from_secs(15))?;
-    let home: tauri::Url = "https://soundcloud.com/".parse().map_err(|_| "bad_url".to_string())?;
-    site(app)?.navigate(home).map_err(|e| e.to_string())
-}
-
-/// One failed start attempt goes to %LOCALAPPDATA%\SoundQuar\Logs\play-diag.txt (playdiag.rs cleans the text).
+/// One line of the player's log goes to %LOCALAPPDATA%\SoundQuar\Logs\play-diag.txt (playdiag.rs cleans the text).
 #[tauri::command]
 async fn play_diag(app: AppHandle, entry: playdiag::DiagIn) -> Result<(), String> {
     if !playdiag::outcome_ok(&entry.outcome) || entry.code.len() > 40_000 {
@@ -191,6 +109,24 @@ fn windows_version() -> String {
 #[tauri::command]
 fn set_close_to_tray(flag: State<'_, tray::CloseToTray>, enabled: bool) {
     flag.set(enabled);
+}
+
+/// The mini player's small window (mini.rs): open, close, back to the main window with the card, settings.
+#[tauri::command]
+fn mini_open(app: AppHandle) -> Result<(), String> {
+    mini::open(&app)
+}
+#[tauri::command]
+fn mini_close(app: AppHandle) {
+    mini::close(&app);
+}
+#[tauri::command]
+fn mini_back(app: AppHandle) {
+    mini::back(&app);
+}
+#[tauri::command]
+fn mini_config(app: AppHandle, on_top: bool, hotkey: bool) -> bool {
+    mini::configure(&app, on_top, hotkey)
 }
 
 /// What is playing, for the system media panel. Only these few fields are accepted (media.rs).
@@ -304,66 +240,6 @@ fn site_show(app: AppHandle, visible: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// A real mouse click at (x, y) in CSS pixels of the site's page: WebView2's DevTools protocol
-/// (Input.dispatchMouseEvent), which the page sees as a trusted click. Answers what WebView2 said.
-#[tauri::command]
-async fn site_click(app: AppHandle, x: f64, y: f64) -> Result<String, String> {
-    if !(x.is_finite() && y.is_finite() && (0.0..=4000.0).contains(&x) && (0.0..=4000.0).contains(&y)) {
-        return Err("bad_point".into());
-    }
-    let w = site(&app)?;
-    do_click(&w, x, y)
-}
-
-fn do_click(w: &WebviewWindow, x: f64, y: f64) -> Result<String, String> {
-    let mut out = Vec::new();
-    for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
-        let params = serde_json::json!({
-            "type": kind, "x": x, "y": y, "button": if kind == "mouseMoved" { "none" } else { "left" },
-            "buttons": if kind == "mousePressed" { 1 } else { 0 }, "clickCount": 1
-        });
-        out.push(format!("{kind}:{}", cdp(w, "Input.dispatchMouseEvent", params.to_string())?));
-    }
-    Ok(out.join(" "))
-}
-
-#[cfg(windows)]
-fn cdp(w: &WebviewWindow, method: &str, params: String) -> Result<String, String> {
-    use std::sync::mpsc;
-    use std::time::Duration;
-    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
-    use windows::core::HSTRING;
-
-    let (tx, rx) = mpsc::channel::<String>();
-    let method = method.to_string();
-    // with_webview runs on the window's thread; the answer comes back later on that thread, so this
-    // (command) thread waits for it instead of the window's thread.
-    w.with_webview(move |wv| unsafe {
-        let tx2 = tx.clone();
-        let core = match wv.controller().CoreWebView2() {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = tx.send(format!("no_core {e}"));
-                return;
-            }
-        };
-        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |res, _json| {
-            let _ = tx2.send(if res.is_ok() { "ok".into() } else { format!("err {res:?}") });
-            Ok(())
-        }));
-        if let Err(e) = core.CallDevToolsProtocolMethod(&HSTRING::from(method), &HSTRING::from(params), &handler) {
-            let _ = tx.send(format!("call_failed {e}"));
-        }
-    })
-    .map_err(|e| e.to_string())?;
-    rx.recv_timeout(Duration::from_secs(3)).map_err(|_| "timeout".to_string())
-}
-
-#[cfg(not(windows))]
-fn cdp(_w: &WebviewWindow, _method: &str, _params: String) -> Result<String, String> {
-    Err("windows_only".into())
-}
-
 fn create_site_window(app: &AppHandle) -> tauri::Result<()> {
     let url = WebviewUrl::External("https://soundcloud.com/".parse().expect("static url"));
     let builder = WebviewWindowBuilder::new(app, "site", url)
@@ -381,12 +257,6 @@ fn create_site_window(app: &AppHandle) -> tauri::Result<()> {
         .initialization_script_for_all_frames(STYLE_JS)
         .initialization_script_for_all_frames(DEBUG_JS)
         .on_page_load(|w, payload| {
-            // A start command sent while the page was loading waits for the end of the load (see queue_play).
-            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                if let Some(p) = w.app_handle().try_state::<PageState>() {
-                    p.loaded.store(false, Ordering::SeqCst);
-                }
-            }
             // After every load the page gets the stylesheet and the log option again (the page starts empty).
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                 if let Some(st) = w.app_handle().try_state::<sitestyle::SiteStyle>() {
@@ -395,10 +265,6 @@ fn create_site_window(app: &AppHandle) -> tauri::Result<()> {
                     }
                     let _ = w.eval(&st.flag_script());
                 }
-                if let Some(p) = w.app_handle().try_state::<PageState>() {
-                    p.loaded.store(true, Ordering::SeqCst);
-                }
-                run_pending(w.app_handle(), None);
             }
         });
     // Chromium slows down or stops drawing windows it thinks nobody sees; the site window is off screen
@@ -411,10 +277,10 @@ fn create_site_window(app: &AppHandle) -> tauri::Result<()> {
     let site = builder.build()?;
     let _ = site.set_skip_taskbar(true);
     let _ = site.set_position(LogicalPosition::new(OFFSCREEN, OFFSCREEN));
-    // Shown only now, already far away: a hidden window would be treated as invisible and the music could stall.
+    // Shown only now, already far away: a hidden window would be treated as invisible and its page could stall.
     let _ = site.show();
     let _ = site.set_position(LogicalPosition::new(OFFSCREEN, OFFSCREEN));
-    // Closing the site window only puts it back off screen (the music lives there).
+    // Closing the site window only puts it back off screen (the app's sign-in and API live there).
     let handle = app.clone();
     site.on_window_event(move |e| {
         if let WindowEvent::CloseRequested { api, .. } = e {
@@ -487,10 +353,16 @@ pub fn run() {
         // A second launch shows the running app instead of starting another process (two processes
         // would fight over the WebView2 data folder).
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        // Ctrl+Alt+M from any program opens or closes the mini player (registered when the main window asks, mini.rs).
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, s, e| mini::on_shortcut(app, s, e.state == tauri_plugin_global_shortcut::ShortcutState::Pressed))
+                .build(),
+        )
         // The main window remembers its size and place; the site window (off screen on purpose) must not.
         .plugin(
             tauri_plugin_window_state::Builder::default()
-                .with_denylist(&["site"])
+                .with_denylist(&["site", mini::LABEL])
                 .with_state_flags(
                     tauri_plugin_window_state::StateFlags::SIZE
                         | tauri_plugin_window_state::StateFlags::POSITION
@@ -498,15 +370,13 @@ pub fn run() {
                 )
                 .build(),
         )
-        .manage(Grants::default())
-        .manage(Pending::default())
-        .manage(PageState::default())
         .manage(tray::CloseToTray::default())
         .manage(media::Media::default())
         .manage(discord::Discord::start())
         .manage(sitestyle::SiteStyle::default())
         .manage(engine::NativeEngine::default())
-        .invoke_handler(tauri::generate_handler![sq_post, site_call, set_close_to_tray, media_update, discord_update, discord_config, site_style, custom_css_read, custom_css_write, reveal_file, play_diag, api_log_set, engine::engine_load, engine::engine_play, engine::engine_pause, engine::engine_seek, engine::engine_volume, engine::engine_stop, site_eval, site_navigate, site_show, site_click])
+        .manage(mini::MiniState::default())
+        .invoke_handler(tauri::generate_handler![sq_post, site_call, set_close_to_tray, media_update, discord_update, discord_config, site_style, custom_css_read, custom_css_write, reveal_file, play_diag, api_log_set, engine::engine_load, engine::engine_crossfade, engine::engine_play, engine::engine_pause, engine::engine_seek, engine::engine_volume, engine::engine_stop, mini_open, mini_close, mini_back, mini_config, site_eval, site_navigate, site_show])
         .setup(|app| {
             create_site_window(app.handle())?;
             tray::create(app.handle())?;

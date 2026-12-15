@@ -16,7 +16,7 @@ export interface Backends {
 
 type Api = Pick<ApiClient, 'json' | 'write'>;
 /** One line for the log file (play-diag.txt): a kind, a code with details (no addresses, no names), the try number. */
-export type NativeLog = (outcome: 'history' | 'like' | 'engine_start' | 'engine_retry' | 'engine_site', code: string, attempt: number) => void;
+export type NativeLog = (outcome: 'history' | 'like' | 'engine_start' | 'engine_retry' | 'engine_skip', code: string, attempt: number) => void;
 /** A short word for what went wrong, for the log. */
 export function errorCode(e: unknown): string {
   const code = (e as { code?: unknown } | null)?.code;

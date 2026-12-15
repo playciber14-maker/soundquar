@@ -19,6 +19,7 @@ struct RootView: View {
     let playlist: PlaylistModel
     let player: NowPlayingBridge
     @ObservedObject var presence: PlayerPresence
+    let mini: MiniPlayer
     let motion: MotionGate
     @ObservedObject var ambience: Ambience
     let pulse: PulseClock
@@ -102,7 +103,7 @@ struct RootView: View {
                                      bottomInset: presence.hasTrack ? PlayerBar.height + 22 : 0)
                     }
                     pageLayer(.settings) {
-                        SettingsPage(theme: theme, nav: nav, api: api, bottomInset: presence.hasTrack ? PlayerBar.height + 22 : 0,
+                        SettingsPage(theme: theme, nav: nav, mini: mini, api: api, bottomInset: presence.hasTrack ? PlayerBar.height + 22 : 0,
                                      onDiscordChange: onDiscordChange, onDebugChange: onDebugChange)
                     }
                     }
@@ -113,7 +114,7 @@ struct RootView: View {
                 .animation(.easeInOut(duration: 0.18), value: nav.page)
                 .overlay(alignment: .bottom) {
                     if presence.hasTrack {
-                        PlayerBar(player: player, nav: nav, accent: theme.effectiveAccent)
+                        PlayerBarSlot(mini: mini, player: player, nav: nav, accent: theme.effectiveAccent)
                             .frame(maxWidth: 1040)
                             .padding(.horizontal, 22).padding(.bottom, 16)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -139,6 +140,8 @@ struct RootView: View {
         }
             SidebarView(nav: nav, theme: theme)
                 .zIndex(1)
+            MiniPlayerOverlay(mini: mini, player: player, accent: theme.effectiveAccent)
+                .zIndex(2)
         }
         .ignoresSafeArea()
         .preferredColorScheme(SQDesign.tokens.light ? .light : .dark)

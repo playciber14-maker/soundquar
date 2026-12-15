@@ -6,6 +6,7 @@ struct PlayerBar: View {
     @ObservedObject var player: NowPlayingBridge
     @ObservedObject var nav: NavigationModel
     @EnvironmentObject private var ambience: Ambience
+    let mini: MiniPlayer
     let accent: Color
 
     static let height: CGFloat = 122
@@ -13,56 +14,8 @@ struct PlayerBar: View {
     var body: some View {
         let s = player.state
         VStack(spacing: 8) {
-            HStack(spacing: 16) {
-                ArtworkView(url: Artwork.sized(s.artworkURL, "t200x200"), radius: SQDesign.preset == .gothic ? 1 : 12)
-                    .frame(width: 52, height: 52)
-                    .pulseGlow(accent, radius: 14)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(s.title).font(.sqDisplay(15, .semibold))
-                        .foregroundStyle(Palette.textPrimary).lineLimit(1)
-                    Text(SQDesign.preset == .gothic ? s.artist.uppercased() : s.artist)
-                        .font(SQDesign.preset == .gothic ? .custom("Menlo", size: 11) : .sq(12.5))
-                        .foregroundStyle(Palette.textMuted).lineLimit(1)
-                }
-                .frame(width: 200, alignment: .leading)
-                .opacity(s.skipping ? 0.4 : 1)
-                .animation(.easeOut(duration: 0.12), value: s.skipping)
-
-                if s.canLike { likeButton(s.liked) }
-
-                Spacer(minLength: 6)
-
-                HStack(spacing: 16) {
-                    ShuffleToggle(on: s.shuffle, accent: accent) { player.setShuffle(!player.shuffleWanted) }
-                        .disabled(!s.canShuffle)
-                        .opacity(s.canShuffle ? 1 : 0.35)
-                    control("backward.fill", 15) { player.send(.previous) }
-                    PlayButton(playing: s.playing, accent: accent) { player.send(.toggle) }
-                    control("forward.fill", 15) { player.send(.next) }
-                    Color.clear.frame(width: 30, height: 30)      // as wide as shuffle, so Play stays in the middle
-                }
-
-                Spacer(minLength: 6)
-
-                HStack(spacing: 6) {
-                    control(VolumeMath.symbol(volume: player.volume, muted: player.muted), 13) { player.toggleMute() }
-                        .help(player.muted ? "Включить звук" : "Выключить звук")
-                    let shown = player.muted ? 0 : player.volume
-                    VolumeSlider(value: shown, maximum: VolumeMath.maximum, accent: accent) { v, done in
-                        player.setVolume(v, commit: done)
-                    }
-                    .frame(width: 96)
-                    .help("Громкость SoundQuar")
-                    Text("\(VolumeMath.percent(shown))%")
-                        .font(.custom("Menlo", size: 11)).monospacedDigit()
-                        .foregroundStyle(Palette.textSecondary)
-                        .frame(width: 38, alignment: .leading)
-                    control("arrow.up.right", 14) { nav.openURL(s.trackURL) }
-                        .help("Открыть трек на сайте")
-                }
-                .frame(width: 250, alignment: .trailing)
-            }
+            // in a narrow window the names, the volume slider and the gaps get smaller, so every button stays in sight
+            ViewThatFits(in: .horizontal) { row(s, compact: false); row(s, compact: true) }
 
             // its own layout root: its once-a-second change must not re-lay out the page under the bar
             LayoutIsland { PlayerProgressRow(clock: player.clock, bars: ambience.bars, accent: accent) { player.seek(to: $0) } }
@@ -74,21 +27,62 @@ struct PlayerBar: View {
         .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
     }
 
-    @ViewBuilder private func likeButton(_ liked: Bool) -> some View {
-        Button { player.toggleLike() } label: {
-            Group {
-                if SQDesign.preset == .cute && liked {
-                    PixelSprite(sprite: .stitchedHeart, pixel: 3)
-                } else {
-                    Image(systemName: liked ? "heart.fill" : "heart")
-                        .font(.sq(16, .semibold))
-                        .foregroundStyle(liked ? accent : Palette.textSecondary)
-                }
+    private func row(_ s: TrackState, compact: Bool) -> some View {
+        HStack(spacing: compact ? 12 : 16) {
+            ArtworkView(url: Artwork.sized(s.artworkURL, "t200x200"), radius: SQDesign.preset == .gothic ? 1 : 12)
+                .frame(width: 52, height: 52)
+                .pulseGlow(accent, radius: 14)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(s.title).font(.sqDisplay(15, .semibold))
+                    .foregroundStyle(Palette.textPrimary).lineLimit(1)
+                Text(SQDesign.preset == .gothic ? s.artist.uppercased() : s.artist)
+                    .font(SQDesign.preset == .gothic ? .custom("Menlo", size: 11) : .sq(12.5))
+                    .foregroundStyle(Palette.textMuted).lineLimit(1)
             }
-            .frame(width: 30, height: 30)
+            .frame(width: compact ? 110 : 200, alignment: .leading)
+            .opacity(s.skipping ? 0.4 : 1)
+            .animation(.easeOut(duration: 0.12), value: s.skipping)
+
+            if s.canLike { LikeButton(liked: s.liked, accent: accent) { player.toggleLike() } }
+
+            Spacer(minLength: 6)
+
+            HStack(spacing: 16) {
+                ShuffleToggle(on: s.shuffle, accent: accent) { player.setShuffle(!player.shuffleWanted) }
+                    .disabled(!s.canShuffle)
+                    .opacity(s.canShuffle ? 1 : 0.35)
+                control("backward.fill", 15) { player.send(.previous) }
+                PlayButton(playing: s.playing, accent: accent) { player.send(.toggle) }
+                control("forward.fill", 15) { player.send(.next) }
+                // as wide as shuffle, so Play stays in the middle
+                SleepButton(sleep: player.sleep, canEndWithTrack: s.hasTrack && s.duration > 0, accent: accent)
+            }
+
+            Spacer(minLength: 6)
+
+            HStack(spacing: 6) {
+                control(VolumeMath.symbol(volume: player.volume, muted: player.muted), 13) { player.toggleMute() }
+                    .help(player.muted ? "Включить звук" : "Выключить звук")
+                let shown = player.muted ? 0 : player.volume
+                VolumeSlider(value: shown, maximum: VolumeMath.maximum, accent: accent) { v, done in
+                    player.setVolume(v, commit: done)
+                }
+                .frame(width: compact ? 56 : 84)
+                .help("Громкость SoundQuar")
+                if !compact {
+                    Text("\(VolumeMath.percent(shown))%")
+                        .font(.custom("Menlo", size: 11)).monospacedDigit()
+                        .foregroundStyle(Palette.textSecondary)
+                        .frame(width: 38, alignment: .leading)
+                }
+                control("arrow.up.right", 14) { nav.openURL(s.trackURL) }
+                    .help("Открыть трек на сайте")
+                control("pip.enter", 14) { mini.openCard() }
+                    .help("Мини-плеер (⇧⌘M)")
+            }
+            .frame(width: compact ? nil : 250, alignment: .trailing)
         }
-        .buttonStyle(.plain)
-        .help(liked ? "Убрать из лайков" : "Нравится")
     }
 
     private func control(_ symbol: String, _ size: CGFloat, _ action: @escaping () -> Void) -> some View {
@@ -201,7 +195,7 @@ struct BlinkEyesLayer: NSViewRepresentable {
     }
 }
 
-private struct IconControl: View {
+struct IconControl: View {
     let symbol: String
     let size: CGFloat
     let action: () -> Void
@@ -327,5 +321,22 @@ struct PlayerProgressRow: View {
             Text(Clock.format(clock.duration)).font(.custom("Menlo", size: 10.5)).monospacedDigit()
                 .foregroundStyle(Palette.textMuted).frame(width: 40, alignment: .leading)
         }
+    }
+}
+
+/// The player bar's place at the bottom of the window; the bar steps aside while the player card is open.
+struct PlayerBarSlot: View {
+    @ObservedObject var mini: MiniPlayer
+    let player: NowPlayingBridge
+    let nav: NavigationModel
+    let accent: Color
+    var body: some View {
+        ZStack {
+            if !mini.cardOpen {
+                PlayerBar(player: player, nav: nav, mini: mini, accent: accent)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: mini.cardOpen)
     }
 }

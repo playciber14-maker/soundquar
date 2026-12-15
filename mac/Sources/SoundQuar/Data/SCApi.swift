@@ -247,12 +247,17 @@ final class SCApi {
         return PlaylistCover.pick(p["tracks"] as? [[String: Any]] ?? [])
     }
 
-    /// A soundcloud.com page address -> its track (used for the track that is playing right now).
-    func resolveTrack(_ url: URL) async throws -> Track? {
+    /// What a soundcloud.com page address is: the raw answer of `/resolve` (a track, a playlist, a user...).
+    func resolve(_ url: URL) async throws -> Any {
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&+=?#/:")
         let q = url.absoluteString.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
-        guard let json = try await get("/resolve?url=\(q)") as? [String: Any], (json["kind"] as? String) == "track" else { return nil }
+        return try await get("/resolve?url=\(q)")
+    }
+
+    /// A soundcloud.com page address -> its track (used for the track that is playing right now).
+    func resolveTrack(_ url: URL) async throws -> Track? {
+        guard let json = try await resolve(url) as? [String: Any], (json["kind"] as? String) == "track" else { return nil }
         return Track(json: json)
     }
 

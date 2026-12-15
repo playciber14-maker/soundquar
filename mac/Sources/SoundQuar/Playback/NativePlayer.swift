@@ -35,6 +35,43 @@ extension SCApi.ApiError: PermanentFailing {
     }
 }
 
+/// Why a track could not be played, in words for the user ("Не удалось сыграть «…»: <reason>").
+enum PlayFailure {
+    static func reason(_ error: Error) -> String {
+        if let e = error as? StreamError {
+            switch e {
+            case .noMedia: return "SoundCloud не дал адрес звука"
+            case .noPlayableFormat: return "нет подходящего формата звука"
+            case .badAddress: return "SoundCloud вернул неверный адрес потока"
+            }
+        }
+        if let e = error as? SCApi.ApiError {
+            switch e {
+            case .http("http_404"): return "трек удалён или недоступен"
+            case .http("http_403"), .http("http_451"): return "доступ к треку закрыт"
+            case .http(let code): return "SoundCloud ответил ошибкой (\(code))"
+            case .notReady: return "нет входа в SoundCloud"
+            case .timedOut: return "SoundCloud не ответил"
+            case .webViewMissing, .badResponse: return "неожиданный ответ SoundCloud"
+            }
+        }
+        return "ошибка сети"
+    }
+
+    /// SoundCloud answered 404 (a deleted track, a page that is not a track or playlist).
+    static func isNotFound(_ error: Error) -> Bool {
+        if case .http("http_404") = error as? SCApi.ApiError { return true }
+        return false
+    }
+
+    /// 403/404 for a track that already played: the signed address most likely expired, so a fresh one is asked for
+    /// instead of giving up on the track.
+    static func isExpiredAddress(_ error: Error) -> Bool {
+        if case .http(let code) = error as? SCApi.ApiError { return code == "http_403" || code == "http_404" }
+        return false
+    }
+}
+
 /// True for the first caller only (thread-safe).
 final class Once: @unchecked Sendable {
     private let lock = NSLock()
@@ -60,6 +97,8 @@ final class NativePlayer: NSObject {
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
     private(set) var volume: Double = 1
+    /// The crossfade's part of the loudness (1: none). The user's volume (`volume`) is not touched by it.
+    private(set) var gain: Double = 1
     /// Called on every change of the status and about twice a second while a track plays.
     var onEvent: ((Event) -> Void)?
 
@@ -76,6 +115,9 @@ final class NativePlayer: NSObject {
     private var source: (@MainActor () async throws -> URL)?
     private var pausedAt: Date?                 // when the user paused (to tell a long pause from a short one)
     private var recoveries = 0                  // reloads after a broken or stalled stream, per track
+    /// The current track has sounded (reached playing) at least once: 403/404 then mean an expired address.
+    private(set) var played = false
+    private var resumes: [Date] = []            // the player was paused by the system (an output device change)
     private var watchdog: Task<Void, Never>?
     private let now: () -> Date
 
@@ -96,6 +138,7 @@ final class NativePlayer: NSObject {
     /// Starts a new track (the old one stops at once). `source` returns the stream address.
     func load(startAt: Double = 0, autoplay: Bool = true, source: @escaping @MainActor () async throws -> URL) {
         recoveries = 0
+        played = false
         begin(startAt: startAt, autoplay: autoplay, source: source)
     }
 
@@ -147,7 +190,7 @@ final class NativePlayer: NSObject {
         pausedAt = nil
         if status == .ended { position = 0; player.seek(to: .zero) }      // play again from the start
         player.play()
-        if status == .paused || status == .ended { status = .playing }
+        if status == .paused || status == .ended { played = true; status = .playing }
     }
 
     func pause() {
@@ -157,11 +200,13 @@ final class NativePlayer: NSObject {
     }
 
     func stop() {
+        played = false
         generation += 1
         loadTask?.cancel(); watchdog?.cancel()
         source = nil; pausedAt = nil
         dropItem()
         position = 0; duration = 0
+        gain = 1; player.volume = Float(volume)
         status = .idle
     }
 
@@ -177,14 +222,31 @@ final class NativePlayer: NSObject {
 
     func setVolume(_ v: Double) {
         volume = min(max(0, v), 1)
-        player.volume = Float(volume)
+        player.volume = Float(volume * gain)
     }
+
+    /// The loudness of a crossfade, 0...1, on top of the volume.
+    func setGain(_ g: Double) {
+        gain = g.isFinite ? min(max(0, g), 1) : 1
+        player.volume = Float(volume * gain)
+    }
+
+    /// Where the stream really is now (between the half-second ticks): the clock of a crossfade.
+    var currentSeconds: Double {
+        let s = player.currentTime().seconds
+        return s.isFinite ? max(0, s) : position
+    }
+
+    /// AVPlayer is making sound (or trying to): for the self-test.
+    var isRunning: Bool { player.currentItem != nil && player.rate != 0 }
+    /// What AVPlayer really plays at: volume x gain (for the self-test).
+    var outputLevel: Double { Double(player.volume) }
 
     // MARK: Loading
 
     private func attempts(_ gen: Int, _ source: @escaping @MainActor () async throws -> URL) async {
         var attempt = 0
-        var lastError = "unknown"
+        var lastError = "неизвестная ошибка"
         while let wait = policy.delay(before: attempt) {
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
             guard gen == generation, !Task.isCancelled else { return }
@@ -192,11 +254,12 @@ final class NativePlayer: NSObject {
                 let url = try await source()
                 guard gen == generation, !Task.isCancelled else { return }
                 if await open(url, gen) { return }          // opened and ready
-                lastError = "stream did not open"
+                lastError = "поток не открылся"
             } catch {
                 guard gen == generation, !Task.isCancelled else { return }
-                lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                if (error as? PermanentFailing)?.isPermanent == true { break }      // retrying cannot help
+                lastError = PlayFailure.reason(error)
+                // retrying cannot help; but a track that already played and now gets 403/404 has an expired address: retry
+                if (error as? PermanentFailing)?.isPermanent == true, !(played && PlayFailure.isExpiredAddress(error)) { break }
             }
             attempt += 1
         }
@@ -209,7 +272,7 @@ final class NativePlayer: NSObject {
         let item = AVPlayerItem(url: url)
         dropItem()
         player.replaceCurrentItem(with: item)
-        player.volume = Float(volume)
+        player.volume = Float(volume * gain)
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, gen == self.generation else { return }
@@ -244,7 +307,7 @@ final class NativePlayer: NSObject {
         failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { if let self, gen == self.generation { self.recoverFromStall() } }
         }
-        if wantPlaying { player.play(); status = .playing } else { status = .paused }
+        if wantPlaying { player.play(); played = true; status = .playing } else { status = .paused }
         return true
     }
 
@@ -252,7 +315,35 @@ final class NativePlayer: NSObject {
         guard gen == generation, wantPlaying else { return }
         if tc == .waitingToPlayAtSpecifiedRate, status == .playing { status = .buffering; armStall(gen) }
         else if tc == .playing, status == .buffering { status = .playing }
+        else if tc == .paused, status == .playing || status == .buffering { resumeSoon(gen) }
     }
+
+    /// The default output device changed (headphones, another sample rate). AVPlayer moves to the new device by itself;
+    /// should it stop on the way, it is started again.
+    func outputDeviceChanged() {
+        guard wantPlaying, status == .playing || status == .buffering else { return }
+        resumeSoon(generation)
+    }
+
+    /// The player stopped although the user did not pause and the track has not ended (the system paused it, for
+    /// example on an output device change): play again a moment later. At most 3 times in 10 seconds.
+    private func resumeSoon(_ gen: Int) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let self, gen == self.generation, self.wantPlaying, self.status == .playing || self.status == .buffering,
+                  self.player.currentItem != nil, self.player.timeControlStatus == .paused else { return }
+            let at = self.player.currentTime().seconds
+            if self.duration > 0, at.isFinite, at >= self.duration - 0.5 { return }       // the end: not a stop
+            let now = self.now()
+            self.resumes = self.resumes.filter { now.timeIntervalSince($0) < 10 }
+            guard self.resumes.count < 3 else { return }
+            self.resumes.append(now)
+            self.player.play()
+        }
+    }
+
+    /// Tests: the system pauses the player behind the app's back.
+    func pauseBehindTheBack() { player.pause() }
 
     /// Buffering that goes nowhere for `stallTimeout` seconds: load the track again from here.
     private func armStall(_ gen: Int) {

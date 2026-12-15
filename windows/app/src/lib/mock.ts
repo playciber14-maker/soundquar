@@ -1,7 +1,7 @@
 import type { SiteState } from './player';
 import type { Transport } from './store';
 
-/** A pretend site for the browser preview (no Tauri): one invented track that plays, pauses and skips. */
+/** A pretend player for the browser preview (no Tauri): invented tracks that play, pause and skip. */
 export function mockTransport(opts: { playing?: boolean; position?: number; liked?: boolean } = {}): Transport {
   const cbs = new Set<(m: unknown) => void>();
   const tracks = [
@@ -29,6 +29,14 @@ export function mockTransport(opts: { playing?: boolean; position?: number; like
           idx = (idx + (c === 'next' ? 1 : tracks.length - 1)) % tracks.length;
           Object.assign(s, tracks[idx], { position: 0 });
         }
+      }
+      if (name === 'playTracks') {
+        const [list, id] = (args ?? []) as [{ id: number; title: string; artist: string; durationMs: number; permalinkUrl: string | null }[], number];
+        const t = list.find((x) => x.id === id) ?? list[0];
+        if (t) Object.assign(s, { title: t.title, artist: t.artist, duration: t.durationMs / 1000, url: t.permalinkUrl ?? '', position: 0, playing: true });
+        emit();
+        cbs.forEach((c) => c({ playResult: 'started' }));
+        return;
       }
       if (name === 'toggleLike') s.liked = !s.liked;
       if (name === 'setShuffle') s.shuffle = !!args?.[0];

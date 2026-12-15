@@ -178,24 +178,14 @@ struct PlaylistPage: View {
         player.state.hasTrack && (t.permalinkURL.map { u in player.state.trackURL.map { NavigationModel.samePage(u, $0) } ?? false } ?? false)
     }
 
-    /// From the playlist's own track list on the site (the rest follows in order); if that row cannot be
-    /// started, the track alone, opened inside the playlist.
+    /// This track, then the rest of the playlist in order.
     private func playRow(_ t: Track) {
-        if Prefs.nativePlayback {
-            if let ref = model.ref, !model.isComplete { player.playPlaylist(ref, start: t, loaded: model.tracks) { nav.openURL($0) } }
-            else { player.play(t, in: model.tracks) { nav.openURL($0) } }      // the whole list is here
-            return
-        }
-        let single = model.playURL(for: t)
-        guard let row = model.rowURL(for: t) else { player.play(single) { nav.openURL($0) }; return }
-        player.play(row) { _ in player.play(single) { nav.openURL($0) } }
+        if let ref = model.ref, !model.isComplete { player.playPlaylist(ref, start: t, loaded: model.tracks) }
+        else { player.play(t, in: model.tracks) }      // the whole list is here
     }
 
     private func playAll() {
-        if Prefs.nativePlayback {
-            if model.isComplete, let first = model.tracks.first { player.play(first, in: model.tracks) { nav.openURL($0) }; return }
-            if let ref = model.ref { player.playPlaylist(ref) { nav.openURL($0) }; return }      // still loading: the rest joins as it arrives
-        }
-        player.play(model.ref?.permalinkURL) { nav.openURL($0) }
+        if model.isComplete, let first = model.tracks.first { player.play(first, in: model.tracks); return }
+        if let ref = model.ref { player.playPlaylist(ref) }      // still loading: the rest joins as it arrives
     }
 }

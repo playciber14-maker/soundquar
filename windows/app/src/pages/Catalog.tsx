@@ -38,7 +38,7 @@ export function CatalogPage({ model, player, view, onOpenPlaylist, incoming }: {
 
   const found = v.results.kind === 'tracks' ? v.results.items : undefined;
   const playTrack = (t: Track) => player.playTracks(t, listWith(t, found, v.openChartTracks, ...v.taste.map((r) => r.tracks)));
-  const playList = (p: CatalogPlaylist) => { if (p.permalinkUrl) player.playUrl(p.permalinkUrl); else void siteOpen('/discover'); };
+  const playList = (p: CatalogPlaylist) => player.playList(p);
   const openList = (p: CatalogPlaylist) => onOpenPlaylist(refFromCatalog(p));
   const isPlaying = (t: Track) => view.hasTrack && samePage(t.permalinkUrl, view.track.url);
   const surprise = async () => { setSurprising(true); try { const t = await model.surprise(); if (t) playTrack(t); } finally { setSurprising(false); } };

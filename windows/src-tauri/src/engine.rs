@@ -1,15 +1,16 @@
 //! The app's own player (beta): thin Tauri commands around the `native-engine` crate. The stream address always comes from
 //! the app's window (it asks the site's API through the page); this side only plays it. No token ever reaches Rust.
-use native_engine::engine::{Engine, Event, Status};
+use native_engine::duo::Duo;
+use native_engine::engine::{Event, Status};
 use native_engine::fetch::HttpFetcher;
 use native_engine::retry::RetryPolicy;
-use native_engine::sink::CpalSink;
+use native_engine::sink::{CpalSink, Sink};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
 
 #[derive(Default)]
-pub struct NativeEngine(Mutex<Option<Engine>>);
+pub struct NativeEngine(Mutex<Option<Duo>>);
 
 /// Only addresses of SoundCloud's own stream hosts, over https.
 pub fn stream_url_ok(s: &str) -> bool {
@@ -47,18 +48,19 @@ pub fn event_json(e: &Event) -> Value {
     })
 }
 
-fn with_engine<R>(app: &AppHandle, state: &NativeEngine, f: impl FnOnce(&Engine) -> R) -> Result<R, String> {
+/// One `Duo` (two engines behind one: the second one only exists once a crossfade needs it), made on first use.
+fn with_engine<R>(app: &AppHandle, state: &NativeEngine, f: impl FnOnce(&mut Duo) -> Result<R, String>) -> Result<R, String> {
     let mut g = state.0.lock().map_err(|_| "engine_locked".to_string())?;
     if g.is_none() {
         let policy = RetryPolicy::default();
-        let sink = CpalSink::open().map_err(|e| format!("no_sound_device: {e}"))?;
         let handle = app.clone();
-        let engine = Engine::new(Arc::new(HttpFetcher::new(&policy)), Box::new(sink), policy, move |e| {
+        let make_sink: native_engine::duo::SinkFactory = Box::new(|| CpalSink::open().map(|s| Box::new(s) as Box<dyn Sink>).map_err(|e| format!("no_sound_device: {e}")));
+        let duo = Duo::new(Arc::new(HttpFetcher::new(&policy)), policy, make_sink, move |e| {
             let _ = handle.emit_to("main", "engine-event", event_json(&e));
         });
-        *g = Some(engine);
+        *g = Some(duo);
     }
-    Ok(f(g.as_ref().expect("just made")))
+    f(g.as_mut().expect("just made"))
 }
 
 #[tauri::command]
@@ -72,14 +74,26 @@ pub fn engine_load(app: AppHandle, state: State<'_, NativeEngine>, url: String, 
     with_engine(&app, &state, |e| e.load(&url, start_at, autoplay))
 }
 
+/// The next track starts under the end of the current one (a crossfade of `seconds`). An error means the current track is untouched.
+#[tauri::command]
+pub fn engine_crossfade(app: AppHandle, state: State<'_, NativeEngine>, url: String, seconds: f64) -> Result<(), String> {
+    if !stream_url_ok(&url) {
+        return Err("host_not_allowed".into());
+    }
+    if !seconds.is_finite() || !(0.5..=12.0).contains(&seconds) {
+        return Err("bad_args".into());
+    }
+    with_engine(&app, &state, |e| e.crossfade(&url, seconds))
+}
+
 #[tauri::command]
 pub fn engine_play(app: AppHandle, state: State<'_, NativeEngine>) -> Result<(), String> {
-    with_engine(&app, &state, |e| e.play())
+    with_engine(&app, &state, |e| { e.play(); Ok(()) })
 }
 
 #[tauri::command]
 pub fn engine_pause(app: AppHandle, state: State<'_, NativeEngine>) -> Result<(), String> {
-    with_engine(&app, &state, |e| e.pause())
+    with_engine(&app, &state, |e| { e.pause(); Ok(()) })
 }
 
 #[tauri::command]
@@ -87,7 +101,7 @@ pub fn engine_seek(app: AppHandle, state: State<'_, NativeEngine>, seconds: f64)
     if !seconds.is_finite() || !(0.0..=86_400.0).contains(&seconds) {
         return Err("bad_args".into());
     }
-    with_engine(&app, &state, |e| e.seek(seconds))
+    with_engine(&app, &state, |e| { e.seek(seconds); Ok(()) })
 }
 
 #[tauri::command]
@@ -95,7 +109,7 @@ pub fn engine_volume(app: AppHandle, state: State<'_, NativeEngine>, volume: f64
     if !volume.is_finite() || !(0.0..=1.0).contains(&volume) {
         return Err("bad_args".into());
     }
-    with_engine(&app, &state, |e| e.set_volume(volume as f32))
+    with_engine(&app, &state, |e| { e.set_volume(volume as f32); Ok(()) })
 }
 
 #[tauri::command]

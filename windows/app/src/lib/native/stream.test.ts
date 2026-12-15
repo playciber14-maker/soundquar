@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { ApiError } from '../api';
-import { StreamError, choose, rank, requestTarget, resolveStream, streamAddressOk, transcodingsOf, type Transcoding } from './stream';
+import { StreamError, choose, pick, rank, requestTarget, resolveStream, resolveStreamInfo, streamAddressOk, transcodingsOf, type Transcoding } from './stream';
 import { FakeApi, httpError } from './testkit';
 
 const t = (preset: string, proto = 'hls', over: Partial<Transcoding> = {}): Transcoding => ({ url: `https://api-v2.soundcloud.com/media/x/${preset}`, preset, proto, mime: 'audio/mp4; codecs="mp4a.40.2"', snipped: false, ...over });
@@ -45,11 +45,20 @@ describe('resolving a stream address', () => {
     expect(api.requests[0]).toBe('/tracks/42');
     expect(api.requests[1]).toBe('https://api-v2.soundcloud.com/media/soundcloud:tracks:42/uuid-aac_160k/stream/hls?track_authorization=auth.token-1');
   });
-  test('a preview-only track is refused before the second request', async () => {
+  test('a Go+ track without the full stream gives its preview, marked as one (0.8.0)', async () => {
     const api = new FakeApi();
     api.presets = [{ preset: 'aac_160k', protocol: 'hls', snipped: true }];
-    await expect(resolveStream(api, 1)).rejects.toMatchObject({ code: 'preview_only' });
-    expect(api.requests).toHaveLength(1);
+    const got = await resolveStreamInfo(api, 1);
+    expect(got.preview).toBe(true);
+    expect(got.url).toContain('/1/playlist.m3u8');
+    const full = await resolveStreamInfo(new FakeApi(), 2);
+    expect(full.preview).toBe(false);
+  });
+  test('the full stream wins over a preview; a preview in another format is still refused', () => {
+    expect(pick([t('aac_160k', 'hls', { snipped: true }), t('aac_96k')])).toMatchObject({ preview: false, t: { preset: 'aac_96k' } });
+    expect(pick([t('aac_96k', 'hls', { snipped: true }), t('aac_160k', 'hls', { snipped: true })])).toMatchObject({ preview: true, t: { preset: 'aac_160k' } });
+    expect(() => pick([t('mp3_1_0', 'hls', { snipped: true, mime: 'audio/mpeg' })])).toThrowError(expect.objectContaining({ code: 'no_format' }));
+    expect(() => pick([])).toThrowError(expect.objectContaining({ code: 'no_media' }));
   });
   test('an address on a foreign host is refused', async () => {
     const api = { json: async (p: string) => (p.startsWith('/tracks') ? { media: { transcodings: [{ url: 'https://api-v2.soundcloud.com/media/x', preset: 'aac_160k', format: { protocol: 'hls', mime_type: 'audio/mp4' } }] } } : { url: 'https://evil.example/a.m3u8' }) } as never;

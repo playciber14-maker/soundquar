@@ -1,25 +1,27 @@
 import {
-  EMPTY_STATE, OPTIMISTIC, RETRY_NOTICE, clampVolume, hasTrack, isRetryable, isSiteState, isSuccess, mergePlaying, normalizeInput,
-  parseSignedIn, playFailMessage, sameExceptPosition, type Expect, type SiteState,
+  EMPTY_STATE, OPTIMISTIC, clampVolume, hasTrack, isSiteState, mergePlaying, normalizeInput, sameExceptPosition, type Expect, type SiteState,
 } from './player';
 import type { Track } from './models';
+import { batchesAfter, leadingKnown, type Opened, type Resolver } from './native/open';
+import { SleepTimer, type SleepEffect, type SleepMode, type SleepPlayback } from './sleep';
+import { routeSystemKey, type SystemKey } from './keys';
 
 /** One line of the failed-start log (the Rust side adds the versions and writes the file). */
 export interface PlayDiag {
   code: string;                     // the page's full result, "not_started {...}"
-  attempt: number;                  // 1 = first try, 2 = the try after the page reload
-  outcome: 'retry' | 'failed' | 'retry_ok' | 'timeout' | 'history' | 'like' | 'engine_start' | 'engine_retry' | 'engine_site' | 'ready';
+  attempt: number;                  // the try number (the own player's ladder)
+  outcome: 'timeout' | 'history' | 'like' | 'engine_start' | 'engine_retry' | 'engine_skip' | 'ready';
   signedIn: boolean | null;
 }
 
-/** How the app talks to the site window (Tauri in the real app, a fake in tests and previews). */
+/** How the app talks to the player and the site window (the own player in front of Tauri in the real app, a fake in tests and previews). */
 export interface Transport {
   call(name: string, args?: unknown[]): Promise<void>;
   onMessage(cb: (m: unknown) => void): () => void;
   /** Writes a failed start to the log file (the real app only). */
   diag?(d: PlayDiag): void;
-  /** Present when the app's own player may be used (native/transport.ts); `enabled()` is the "Play in the app (beta)" setting. */
-  native?: { enabled(): boolean };
+  /** Present with the app's own player (native/transport.ts). */
+  native?: { endLead?(): number; /** The own player has a session (playing or paused). */ active?(): boolean };
 }
 export interface KeyValue { get(k: string): string | null; set(k: string, v: string): void }
 
@@ -27,7 +29,7 @@ export interface PlayerView {
   track: Omit<SiteState, 'position'>;
   hasTrack: boolean;
   skipping: boolean;
-  starting: boolean;          // a start-by-address request is in progress
+  starting: boolean;          // a start is in progress (a list being opened, the first sound not there yet)
   notice: string | null;
   volume: number;             // 0...1, the app's own volume
   muted: boolean;
@@ -35,8 +37,7 @@ export interface PlayerView {
 }
 export interface ClockState { position: number; at: number; duration: number; playing: boolean }
 
-const START_TIMEOUT_MS = 38_000;     // the site can take 10+ seconds to open a page (checked on Windows)
-const RELOAD_TIMEOUT_MS = 45_000;    // the same after the page was reloaded: the load comes first
+const START_TIMEOUT_MS = 38_000;     // the own player gives up on a track after 30 s and skips it; this is the bar's last word
 const SHUFFLE_MAX_TRIES = 3;
 
 export function webStorage(): KeyValue {
@@ -60,12 +61,13 @@ export class PlayerStore {
   private resyncTimer: ReturnType<typeof setTimeout> | undefined;
   private noticeTimer: ReturnType<typeof setTimeout> | undefined;
   private startTimer: ReturnType<typeof setTimeout> | undefined;
-  private fallbacks: string[] = [];
-  private current = '';              // the address being started
-  private attempt = 1;               // 1 = first try, 2 = after the page reload
-  private retryLeft = 0;             // one reload and a second try per request
+  private openGen = 0;               // what the person started last: the rest of an older list is not added to the queue
+  private resolver: Resolver | null = null;
   private lastTitle = '';
   private off: () => void;
+  /** The sleep timer's part of the loudness (1: none). The person's own volume (slider, sq.volume) is not touched by the fade. */
+  private fadeGain = 1;
+  readonly sleep: SleepTimer;
 
   constructor(private t: Transport, private store: KeyValue = webStorage(), private now: () => number = () => Date.now()) {
     const savedVol = Number(store.get('sq.volume'));
@@ -75,12 +77,14 @@ export class PlayerStore {
       muted: store.get('sq.muted') === '1',
       shuffleWanted: store.get('sq.shuffle') === '1',        // off unless the user turned it on
     };
+    this.sleep = new SleepTimer({ playback: () => this.sleepPlayback(), perform: (e) => this.sleepEffect(e), now: () => this.now() });
     this.off = t.onMessage((m) => this.onMessage(m));
     this.pushVolume();
   }
 
   dispose() {
     this.off();
+    this.sleep.dispose();
     [this.resyncTimer, this.noticeTimer, this.startTimer].forEach((x) => x && clearTimeout(x));
   }
 
@@ -136,39 +140,15 @@ export class PlayerStore {
     this.publishShown();
   }
 
+  /** The own player reports that a start is over (the first sound, or a stop with a message). */
   private onPlayResult(code: string) {
+    if (code.split(' ')[0] !== 'started') return;
     if (this.startTimer) clearTimeout(this.startTimer);
-    const c = code.split(' ')[0];
-    if ((c === 'no_row' || c === 'no_navigation') && this.fallbacks.length > 0) {       // that address did not work: the next one
-      this.logDiag(code, 'retry');
-      const [next, ...rest] = this.fallbacks;
-      this.begin(next, rest, 'playUrl');
-      return;
-    }
-    // 0.6.2: a start that did not work (no button / no navigation / the player never started) gets ONE more
-    // try after the hidden site page is reloaded: the page may have got stuck, and it stays stuck otherwise.
-    if (this.view.starting && this.current && isRetryable(code) && this.retryLeft > 0) {
-      this.retryLeft--;
-      this.logDiag(code, 'retry');
-      this.attempt = 2;
-      this.showNotice(RETRY_NOTICE, 10);
-      this.begin(this.current, this.fallbacks, 'reloadPlay');
-      return;
-    }
-    this.fallbacks = [];
     this.setView({ starting: false });
-    if (isSuccess(code)) {
-      if (this.attempt === 2) this.logDiag(code, 'retry_ok');       // the reload helped: worth knowing
-      this.retryLeft = 0;
-      return;
-    }
-    this.logDiag(code, 'failed');
-    this.showNotice(playFailMessage(code, this.attempt === 2), isRetryable(code) ? 9 : 5);
-    this.retryLeft = 0;
   }
 
   private logDiag(code: string, outcome: PlayDiag['outcome']) {
-    try { this.t.diag?.({ code, attempt: this.attempt, outcome, signedIn: parseSignedIn(code) }); } catch { /* the log is a help, never a failure */ }
+    try { this.t.diag?.({ code, attempt: 1, outcome, signedIn: null }); } catch { /* the log is a help, never a failure */ }
   }
 
   // ---- notices ------------------------------------------------------------------------------
@@ -185,6 +165,7 @@ export class PlayerStore {
   togglePlay() {
     if (!this.view.hasTrack) return;
     const target = !this.shown.playing;
+    if (target) this.sleep.userPlays();
     this.expect = { playing: target, until: this.now() + OPTIMISTIC.window * 1000 };
     this.shown = { ...this.shown, playing: target };
     this.publishShown();
@@ -196,10 +177,22 @@ export class PlayerStore {
   previous() { this.skip('previous'); }
   private skip(name: 'next' | 'previous') {
     if (!this.view.hasTrack) return;
+    this.sleep.userPlays();
+    this.sleep.userChangesTrack(5);
     this.skipUntil = this.now() + OPTIMISTIC.skipWindow * 1000;
     this.setView({ skipping: true });
     this.send('command', [name]);
     this.resync(OPTIMISTIC.skipWindow + 0.1);
+  }
+
+  /**
+   * A tray entry or a media key (lib/keys.ts). While the app's own player has a session, it is the player bar's button; otherwise
+   * it is passed on as a plain command, silently (the own player's transport ignores it while nothing was started).
+   */
+  systemKey(key: SystemKey) {
+    const r = routeSystemKey(key, !!this.t.native?.active?.(), this.shown.playing);
+    if (r.to === 'own') this[r.action]();
+    else if (r.to === 'site') this.t.call('command', [r.name]).catch(() => undefined);
   }
 
   /** When the page has not confirmed in time, asks it again for its real state (the bar rolls back). */
@@ -241,8 +234,37 @@ export class PlayerStore {
     this.pushVolume();
   }
   private pushVolume() {
-    this.send('setVolume', [this.view.volume, this.view.muted], 'Не удалось изменить громкость.');
+    this.send('setVolume', [this.view.volume * this.fadeGain, this.view.muted], 'Не удалось изменить громкость.');
   }
+
+  // ---- the sleep timer (sleep.ts) -------------------------------------------------------------
+  getSleep = () => this.sleep.getView();
+  subscribeSleep = (cb: () => void) => this.sleep.subscribe(cb);
+  sleepStart(m: SleepMode) { this.sleep.start(m); }
+  sleepCancel() { this.sleep.cancel(); }
+  canSleepWithTrack() { return this.sleep.canEndWithTrack(); }
+
+  /** What plays, for the timer. With the own player's smooth transition the next track starts `endLead` seconds before the end,
+   *  so "until the end of the track" ends there. */
+  private sleepPlayback(): SleepPlayback {
+    const s = this.shown, lead = this.t.native?.endLead?.() ?? 0;
+    const duration = lead > 0 && s.duration > lead ? s.duration - lead : s.duration;
+    return { id: s.url || s.title, position: s.position, duration, playing: s.playing, starting: this.view.starting, reportedAt: this.clock.at };
+  }
+  private sleepEffect(e: SleepEffect) {
+    switch (e.kind) {
+      case 'gain': this.fadeGain = e.gain; this.pushVolume(); break;
+      case 'pause':
+        this.expect = { playing: false, until: this.now() + OPTIMISTIC.window * 1000 };
+        if (this.shown.playing) { this.shown = { ...this.shown, playing: false }; this.publishShown(); }
+        this.send('command', ['pause']);
+        break;
+      case 'stuck': this.showNotice('Не получается поставить на паузу. Звук выключен, пробую ещё раз.', 8); break;
+      case 'finished': break;
+    }
+  }
+  /** The person starts something: a finishing timer lets go, "end of track" means the new track (the site needs up to 38 s). */
+  private userStarts() { this.sleep.userPlays(); this.sleep.userChangesTrack(START_TIMEOUT_MS / 1000); }
 
   // ---- shuffle: off unless chosen; the site is brought back to the choice (at most 3 tries) --------
   setShuffle(on: boolean) {
@@ -268,35 +290,32 @@ export class PlayerStore {
     s.shuffle = want;
   }
 
-  // ---- start by address ---------------------------------------------------------------------
+  // ---- starts (0.8.0: the app's own player plays everything) --------------------------------------
+  /** How addresses and playlist cards are turned into tracks (the site's API, native/open.ts). Without it they cannot be opened. */
+  useResolver(r: Resolver) { this.resolver = r; }
+
+  /** A pasted address: the track or the list it points to. False when it is not a SoundCloud address. */
   playInput(text: string): boolean {
     const url = normalizeInput(text);
     if (!url) { this.showNotice('Это не адрес трека или плейлиста SoundCloud.'); return false; }
-    this.playUrl(url);
+    this.playAddress(url);
     return true;
   }
-  /** Starts a track or playlist by address; `fallbacks` are tried in turn when the site cannot start the first one. */
-  playUrl(url: string, fallbacks: string[] = []) {
-    this.attempt = 1;
-    this.retryLeft = 1;
-    this.begin(url, fallbacks, 'playUrl');
+  /** A soundcloud.com address of a track or a list. */
+  playAddress(url: string) {
+    const r = this.resolver;
+    this.openList(r ? () => r.byUrl(url) : null, 'По этому адресу нет трека или плейлиста.');
   }
-  /**
-   * Starts `track` inside `list` (the list the person pressed Play in). With the setting "Play in the app (beta)" on, the app's
-   * own player plays it and the next ones; otherwise (or when it cannot) the site starts the track by its address, as before.
-   */
-  playTracks(track: Track, list: Track[], siteUrls: string[] = []) {
-    const url = track.permalinkUrl;
-    if (!this.t.native?.enabled()) {                         // the site plays it: the first address, the rest when that does not work
-      const [first, ...rest] = siteUrls.length > 0 ? siteUrls : url ? [url] : [];
-      if (first) this.playUrl(first, rest);
-      return;
-    }
-    const fallbacks = siteUrls.length > 0 ? siteUrls.slice(1) : [];
-    this.attempt = 1;
-    this.retryLeft = 1;
-    this.current = url ?? '';
-    this.fallbacks = fallbacks;
+  /** A playlist, album, chart or mix card's Play button. */
+  playList(ref: { id: string; isSystem: boolean }) {
+    const r = this.resolver;
+    this.openList(r ? () => r.playlist(ref.id, ref.isSystem) : null, 'В этом плейлисте нет треков.');
+  }
+
+  /** Starts `track` inside `list` (the list the person pressed Play in): the app's own player plays it and the next ones. */
+  playTracks(track: Track, list: Track[]) {
+    this.openGen++;
+    this.userStarts();
     if (this.startTimer) clearTimeout(this.startTimer);
     this.setView({ starting: true });
     const items = list.some((x) => x.id === track.id) ? list : [track, ...list];
@@ -309,33 +328,47 @@ export class PlayerStore {
     }, START_TIMEOUT_MS);
   }
 
-  /** True when the app's own player is switched on ("Play in the app (beta)"). */
-  nativeOn(): boolean { return !!this.t.native?.enabled(); }
-
   /** More tracks for the end of the own player's queue (the rest of a playlist that was still loading). */
   appendTracks(list: Track[]) {
-    if (this.t.native?.enabled() && list.length > 0) this.send('appendTracks', [list], 'Не удалось добавить треки в очередь.');
+    if (list.length > 0) this.send('appendTracks', [list], 'Не удалось добавить треки в очередь.');
   }
 
-  /** A playlist or mix: the app's own player plays `tracks` when it is on and they are known, otherwise the site plays the page `url`. */
+  /** A playlist or mix: `tracks` when they are known, otherwise the list behind the address `url`. */
   playCollection(url: string, tracks: Track[]) {
-    if (this.t.native?.enabled() && tracks.length > 0) this.playTracks(tracks[0], tracks, [url]);
-    else this.playUrl(url);
+    if (tracks.length > 0) this.playTracks(tracks[0], tracks);
+    else this.playAddress(url);
   }
 
-  /** One try. "reloadPlay" is the same command after the site page was reloaded (see the Rust side). */
-  private begin(url: string, fallbacks: string[], call: 'playUrl' | 'reloadPlay') {
-    this.current = url;
-    this.fallbacks = fallbacks;
-    if (this.startTimer) clearTimeout(this.startTimer);
+  /**
+   * Opens a list and plays it from the top: the tracks known in full start at once (or the first 50 are loaded first),
+   * the rest is loaded 50 at a time and added to the queue, unless the person has started something else meanwhile.
+   */
+  private openList(get: (() => Promise<Opened | null>) | null, emptyText: string) {
+    const gen = ++this.openGen;
+    if (!get || !this.resolver) { this.showNotice('Открыть это можно только в приложении.'); return; }
+    const r = this.resolver;
+    this.userStarts();
     this.setView({ starting: true });
-    this.send(call, [url], 'Не удалось запустить трек.');
-    const ms = call === 'reloadPlay' ? RELOAD_TIMEOUT_MS : START_TIMEOUT_MS;
-    this.startTimer = setTimeout(() => {
-      if (!this.view.starting) return;
-      this.setView({ starting: false });
-      this.logDiag('timeout', 'timeout');
-      this.showNotice(`Сайт не ответил за ${Math.round(ms / 1000)} секунд.`);
-    }, ms);
+    void (async () => {
+      let opened: Opened | null = null;
+      try { opened = await get(); } catch { opened = null; }
+      if (gen !== this.openGen) return;
+      let first = opened ? leadingKnown(opened) : [];
+      let batches = opened ? batchesAfter(opened, first) : [];
+      if (opened && first.length === 0 && batches.length > 0) {
+        try { first = await r.tracks(batches[0]); } catch { first = []; }
+        if (gen !== this.openGen) return;
+        batches = batches.slice(1);
+      }
+      if (first.length === 0) { this.setView({ starting: false }); this.showNotice(opened ? 'Не удалось загрузить треки.' : emptyText); return; }
+      this.playTracks(first[0], first);
+      const mine = this.openGen;
+      for (const ids of batches) {
+        let more: Track[] = [];
+        try { more = await r.tracks(ids); } catch { return; }          // the queue just ends earlier
+        if (mine !== this.openGen) return;
+        this.appendTracks(more);
+      }
+    })();
   }
 }

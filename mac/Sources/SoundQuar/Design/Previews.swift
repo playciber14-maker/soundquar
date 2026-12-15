@@ -227,8 +227,47 @@ enum PreviewRenderer {
                     else { print("FAILED", file.path); failures += 1 }
                 }
             }
+            // the player card (its blur cannot be captured), the small window, and the player bar in the narrowest window
+            for name in ["card", "mini", "narrow"] where onlyPages == nil || onlyPages!.contains(name) {
+                let file = dir.appendingPathComponent("\(preset.rawValue)-\(name).png")
+                if renderMini(preset: preset, name, to: file) { print("wrote", file.path) }
+                else { print("FAILED", file.path); failures += 1 }
+            }
         }
         return failures == 0 ? 0 : 1
+    }
+
+    private static func renderMini(preset: DesignPreset, _ name: String, to file: URL) -> Bool {
+        theme.preset = preset
+        motion.level = .full
+        if name == "mini" {
+            let player = NowPlayingBridge(); player.showPreview(PreviewFixtures.playing)
+            player.sleep.start(.minutes(45))
+            defer { player.sleep.cancel() }
+            ambience.update(PreviewFixtures.playing)
+            let w = NSWindow(contentRect: NSRect(origin: NSPoint(x: -30_000, y: -30_000), size: MiniPlayer.size),
+                             styleMask: [.borderless], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.isOpaque = false; w.backgroundColor = .clear
+            w.contentView = NSHostingView(rootView: MiniPlayerWindowView(player: player, theme: theme, ambience: ambience, mini: MiniPlayer()))
+            w.orderFrontRegardless()
+            defer { w.orderOut(nil); w.close() }
+            return capture(w.contentView!, to: file)
+        }
+        let (window, host, player, _) = makeWindow(page: .home, size: name == "narrow" ? NSSize(width: 860, height: 560) : NSSize(width: 1200, height: 800),
+                                                   cardOpen: name == "card")
+        player.sleep.start(.minutes(45))
+        defer { player.sleep.cancel(); window.orderOut(nil); window.close() }
+        return capture(host, to: file)
+    }
+
+    private static func capture(_ view: NSView, to file: URL) -> Bool {
+        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        view.layoutSubtreeIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { return false }
+        return (try? png.write(to: file)) != nil
     }
 
     static let theme = ThemeManager()
@@ -265,7 +304,7 @@ enum PreviewRenderer {
         return 0
     }
 
-    static func makeWindow(page: NavigationModel.Page, size: NSSize, onScreen: Bool = false)
+    static func makeWindow(page: NavigationModel.Page, size: NSSize, onScreen: Bool = false, cardOpen: Bool = false)
         -> (NSWindow, NSHostingView<RootView>, NowPlayingBridge, NavigationModel) {
         let nav = NavigationModel()
         nav.page = page
@@ -278,8 +317,9 @@ enum PreviewRenderer {
         let player = NowPlayingBridge(); player.showPreview(PreviewFixtures.playing)
         ambience.waveformFor = { _ in URL(string: "https://\(PreviewFixtures.host)/wave/0.json") }
         ambience.update(PreviewFixtures.playing)
+        let mini = MiniPlayer()
         let root = RootView(nav: nav, theme: theme, webView: webView, api: api, library: library,
-                            catalog: catalog, home: home, playlist: playlist, player: player, presence: player.presence, motion: motion, ambience: ambience, pulse: pulse,
+                            catalog: catalog, home: home, playlist: playlist, player: player, presence: player.presence, mini: mini, motion: motion, ambience: ambience, pulse: pulse,
                             onDiscordChange: {}, onDebugChange: {})
         let origin = onScreen ? NSPoint(x: 40, y: 40) : NSPoint(x: -30_000, y: -30_000)
         let window = NSWindow(contentRect: NSRect(origin: origin, size: size),
@@ -289,6 +329,11 @@ enum PreviewRenderer {
         host.frame = NSRect(origin: .zero, size: size)
         window.contentView = host
         window.orderFrontRegardless()
+        if cardOpen {
+            RunLoop.main.run(until: Date().addingTimeInterval(1.2))       // the page first, then its blurred picture
+            mini.snapshot = { done in WindowSnapshot.take(host, site: nil, done: done) }
+            mini.openCard()
+        }
         return (window, host, player, nav)
     }
 

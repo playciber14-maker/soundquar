@@ -16,98 +16,81 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
 const siteState = (o: Partial<SiteState> = {}): SiteState => ({ ...EMPTY_STATE, title: 'Site song', duration: 100, position: 1, ...o });
 const list = [track(1), track(2)];
 
-let inner: Inner, eng: FakeEngine, on: boolean, nt: NativeTransport, seen: unknown[];
+let inner: Inner, eng: FakeEngine, nt: NativeTransport, seen: unknown[], clock: { t: number };
 beforeEach(() => {
   vi.useFakeTimers();
-  inner = new Inner(); eng = new FakeEngine(); on = true; seen = [];
-  nt = new NativeTransport(inner, { enabled: () => on, engine: eng, api: () => new FakeApi() });
+  inner = new Inner(); eng = new FakeEngine(); seen = []; clock = { t: 100_000 };
+  nt = new NativeTransport(inner, { engine: eng, api: () => new FakeApi(), now: () => clock.t });
   nt.onMessage((m) => seen.push(m));
 });
 afterEach(() => { nt.dispose(); vi.useRealTimers(); });
 
 const titles = () => seen.filter((m) => typeof (m as SiteState).title === 'string').map((m) => (m as SiteState).title);
 
-describe('the switch', () => {
-  test('knows the setting at every start', () => {
-    expect(nt.native.enabled()).toBe(true);
-    on = false;
-    expect(nt.native.enabled()).toBe(false);
+describe('the own player is the only player (0.8.0)', () => {
+  test('the site is told to keep its own sound at zero from the start', () => {
+    expect(inner.calls).toEqual([{ name: 'setVolume', args: [0, true] }]);
   });
-  test('site messages pass while the own player is idle', () => {
+  test('the site state never reaches the bar, API answers do; start results only come from the own player', async () => {
     inner.emit(siteState());
     inner.emit({ apiResult: 'r1', i: 0, n: 1, data: '{}' });
-    expect(titles()).toEqual(['Site song']);
-    expect(seen).toHaveLength(2);
-  });
-  test('while the own player is active, the site state is dropped but API answers still pass', async () => {
+    inner.emit({ playResult: 'not_started' });
+    expect(titles()).toEqual([]);
+    expect(seen).toEqual([{ apiResult: 'r1', i: 0, n: 1, data: '{}' }]);
     await nt.call('playTracks', [list, 1, false]);
     await flush();
-    inner.emit(siteState({ title: 'Other', playing: true }));
-    inner.emit({ apiResult: 'r1', i: 0, n: 1, data: '{}' });
-    inner.emit({ playResult: 'started' });
-    expect(titles()).toEqual(['Track 1']);
-    expect(seen.some((m) => (m as { apiResult?: string }).apiResult === 'r1')).toBe(true);
-    expect(seen.some((m) => (m as { playResult?: string }).playResult === 'started')).toBe(true);
+    eng.emit('loading'); eng.emit('playing', 1, 200);
+    expect(titles().at(-1)).toBe('Track 1');
+    expect(seen).toContainEqual({ playResult: 'started' });
   });
-  test('commands go to the own player while it is active, and are not sent to the site', async () => {
+  test('when the site starts playing (Play pressed in its window) it is paused and silenced at once, at most every 2 s', () => {
+    inner.calls.length = 0;
+    inner.emit(siteState({ playing: true }));
+    expect(inner.calls).toEqual([{ name: 'command', args: ['pause'] }, { name: 'setVolume', args: [0, true] }]);
+    inner.emit(siteState({ playing: true }));
+    expect(inner.calls).toHaveLength(2);
+    clock.t += 2000;
+    inner.emit(siteState({ playing: true }));
+    expect(inner.calls).toHaveLength(4);
+    inner.emit(siteState({ playing: false }));
+    expect(inner.calls).toHaveLength(4);
+  });
+  test('player calls never reach the site, with or without a track', async () => {
+    inner.calls.length = 0;
+    for (const [n, a] of [['command', ['toggle']], ['command', ['next']], ['seekTo', [0.5]], ['setShuffle', [true]], ['toggleLike', undefined], ['resend', undefined], ['setVolume', [0.3, false]], ['appendTracks', [[track(5)]]]] as const) {
+      await nt.call(n, a as unknown[] | undefined);
+    }
     await nt.call('playTracks', [list, 1, false]);
     await flush();
     eng.emit('loading'); eng.emit('playing', 5, 200);
-    inner.calls.length = 0;
     await nt.call('command', ['pause']);
     await nt.call('seekTo', [0.5]);
-    await nt.call('setShuffle', [true]);
-    await nt.call('toggleLike');
-    await nt.call('resend');
     await nt.call('command', ['next']);
+    await flush();
     expect(inner.calls).toEqual([]);
     expect(eng.count('pause')).toBe(1);
     expect(eng.seeks).toEqual([100]);
-    await flush();
     expect(eng.loads).toHaveLength(2);
   });
-  test('commands go to the site when the own player is not active', async () => {
-    await nt.call('command', ['pause']);
-    await nt.call('seekTo', [0.5]);
-    await nt.call('toggleLike');
-    expect(inner.names()).toEqual(['command', 'seekTo', 'toggleLike']);
-    expect(eng.calls).toEqual([]);
-  });
-  test('asking for an address stops the own player and the site plays it', async () => {
-    await nt.call('playTracks', [list, 1, false]);
-    await flush();
-    await nt.call('playUrl', ['https://soundcloud.com/a/b']);
-    expect(inner.calls.at(-1)).toEqual({ name: 'playUrl', args: ['https://soundcloud.com/a/b'] });
-    expect(eng.count('stop')).toBeGreaterThan(0);
-    inner.emit(siteState({ title: 'From site' }));
-    expect(titles().at(-1)).toBe('From site');
-    await nt.call('command', ['pause']);
-    expect(inner.names().at(-1)).toBe('command');
-  });
-  test('a track the own player cannot play is started on the site with its page address', async () => {
-    const api = new FakeApi();
-    api.presets = [{ preset: 'aac_160k', protocol: 'hls', snipped: true }];
-    nt.dispose();
-    nt = new NativeTransport(inner, { enabled: () => true, engine: eng, api: () => api });
-    nt.onMessage((m) => seen.push(m));
-    await nt.call('playTracks', [list, 2, false]);
-    await flush();
-    expect(inner.calls.at(-1)).toEqual({ name: 'playUrl', args: ['https://soundcloud.com/a/t2'] });
-    inner.emit(siteState({ title: 'T2 from site' }));            // the site speaks again
-    expect(titles().at(-1)).toBe('T2 from site');
-  });
-  test('the site is paused when the own player starts over it', async () => {
-    inner.emit(siteState({ playing: true }));
-    await nt.call('playTracks', [list, 1, false]);
-    expect(inner.calls).toContainEqual({ name: 'command', args: ['pause'] });
+  test('other calls (the site API) still go to the site', async () => {
     inner.calls.length = 0;
-    inner.emit(siteState({ playing: false }));
-    await nt.call('playTracks', [list, 2, false]);
-    expect(inner.calls).toEqual([]);
+    await nt.call('apiGet', ['r1', '/me']);
+    expect(inner.calls).toEqual([{ name: 'apiGet', args: ['r1', '/me'] }]);
   });
-  test('volume goes to the site too, and is remembered for the own player created later', async () => {
+  test('a track the own player cannot play is skipped, the site is not asked', async () => {
+    const api = new FakeApi();
+    api.presets = [{ preset: 'mp3_1_0', protocol: 'progressive', mime: 'audio/mpeg' }];
+    nt.dispose();
+    nt = new NativeTransport(inner, { engine: eng, api: () => api });
+    nt.onMessage((m) => seen.push(m));
+    inner.calls.length = 0;
+    await nt.call('playTracks', [list, 1, false]);
+    await flush();
+    expect(inner.names()).not.toContain('playUrl');
+    expect(seen.some((m) => /Не удалось сыграть «Track 1»/.test((m as { notice?: string }).notice ?? ''))).toBe(true);
+  });
+  test('the volume is remembered for the own player created later', async () => {
     await nt.call('setVolume', [0.3, false]);
-    expect(inner.calls).toEqual([{ name: 'setVolume', args: [0.3, false] }]);
     await nt.call('playTracks', [list, 1, false]);
     await flush();
     expect(eng.volumes).toContain(0.3);
@@ -117,7 +100,7 @@ describe('the switch', () => {
   test('the heart and the queue top-up reach the own player', async () => {
     const api = new FakeApi();
     nt.dispose();
-    nt = new NativeTransport(inner, { enabled: () => true, engine: eng, api: () => api });
+    nt = new NativeTransport(inner, { engine: eng, api: () => api });
     nt.onMessage((m) => seen.push(m));
     await nt.call('playTracks', [list, 1, false]);
     await flush();
@@ -132,6 +115,42 @@ describe('the switch', () => {
     expect(eng.loads.at(-1)!.url).toContain('/7/');
     expect(inner.calls).toEqual([]);
     expect(seen.some((m) => (m as SiteState).canLike === true)).toBe(true);
+  });
+  test('says whether the own player is the one playing, for the tray and the media keys', async () => {
+    expect(nt.native.active()).toBe(false);
+    await nt.call('playTracks', [list, 1, false]);
+    await flush();
+    expect(nt.native.active()).toBe(true);
+    await nt.call('command', ['pause']);
+    expect(nt.native.active()).toBe(true);                       // paused is still the own player
+  });
+  test('a media key reaches the own player end to end and never the site while it plays', async () => {
+    const kv: KeyValue = { get: () => null, set: () => undefined };
+    const s = new PlayerStore(nt, kv);
+    s.playTracks(list[0], list);
+    await flush();
+    eng.emit('loading'); eng.emit('playing', 3, 200);
+    s.systemKey('toggle');
+    await flush();
+    expect(eng.count('pause')).toBe(1);
+    s.systemKey('play');
+    await flush();
+    expect(eng.count('play')).toBeGreaterThan(0);
+    s.systemKey('next');
+    await flush();
+    expect(eng.loads.at(-1)!.url).toContain('/2/');
+    expect(inner.names()).not.toContain('command');
+    s.dispose();
+  });
+  test('a media key before anything was started does nothing (and asks nothing of the site)', async () => {
+    const kv: KeyValue = { get: () => null, set: () => undefined };
+    const s = new PlayerStore(nt, kv);
+    inner.calls.length = 0;
+    for (const k of ['toggle', 'play', 'next', 'previous'] as const) s.systemKey(k);
+    await flush();
+    expect(inner.calls.filter((c) => c.name !== 'setVolume')).toEqual([]);
+    expect(eng.calls).toEqual([]);
+    s.dispose();
   });
   test('the player store plays a list through it end to end', async () => {
     const kv: KeyValue = { get: () => null, set: () => undefined };

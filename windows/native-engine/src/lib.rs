@@ -10,6 +10,7 @@
 pub mod asc;
 pub mod decode;
 pub mod demux;
+pub mod duo;
 pub mod engine;
 pub mod error;
 pub mod fetch;

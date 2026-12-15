@@ -48,7 +48,8 @@ pub struct Event {
 }
 
 enum Cmd {
-    Load { url: String, start_at: f64, autoplay: bool },
+    Load { url: String, start_at: f64, autoplay: bool, fade_in: f64 },
+    FadeOut(f64),
     Play,
     Pause,
     Seek(f64),
@@ -80,12 +81,26 @@ impl Engine {
     }
 
     /// Starts a stream (the old one stops at once). `start_at` in seconds; `autoplay` false loads it paused.
-    pub fn load(&self, url: &str, start_at: f64, autoplay: bool) { let _ = self.tx.send(Cmd::Load { url: url.to_string(), start_at, autoplay }); }
+    pub fn load(&self, url: &str, start_at: f64, autoplay: bool) { let _ = self.tx.send(Cmd::Load { url: url.to_string(), start_at, autoplay, fade_in: 0.0 }); }
+    /// Like `load`, but the sound rises from silence over `fade_in` seconds of what is really played (the start of a crossfade).
+    pub fn load_fading(&self, url: &str, start_at: f64, autoplay: bool, fade_in: f64) { let _ = self.tx.send(Cmd::Load { url: url.to_string(), start_at, autoplay, fade_in }); }
+    /// The sound falls to silence over `seconds`, then the engine stops by itself (the end of a crossfade).
+    pub fn fade_out(&self, seconds: f64) { let _ = self.tx.send(Cmd::FadeOut(seconds)); }
+    /// A handle that can only fade this engine out; it may be kept by whoever has to start the fade later, from any thread.
+    pub fn fader(&self) -> Fader { Fader { tx: self.tx.clone() } }
     pub fn play(&self) { let _ = self.tx.send(Cmd::Play); }
     pub fn pause(&self) { let _ = self.tx.send(Cmd::Pause); }
     pub fn seek(&self, seconds: f64) { let _ = self.tx.send(Cmd::Seek(seconds)); }
     pub fn set_volume(&self, v: f32) { let _ = self.tx.send(Cmd::Volume(v)); }
     pub fn stop(&self) { let _ = self.tx.send(Cmd::Stop); }
+}
+
+/// See `Engine::fader`.
+#[derive(Clone)]
+pub struct Fader { tx: Sender<Cmd> }
+
+impl Fader {
+    pub fn fade_out(&self, seconds: f64) { let _ = self.tx.send(Cmd::FadeOut(seconds)); }
 }
 
 impl Drop for Engine {
@@ -191,11 +206,13 @@ struct Worker {
     ended: bool,
     last_emit: Instant,
     last_pos: f64,
+    /// Set by a fade-out: the engine stops itself when this many frames have been played (or the stream ends first).
+    fade_stop: Option<u64>,
 }
 
 impl Worker {
     fn new(fetcher: Arc<dyn Fetcher>, sink: Box<dyn Sink>, policy: RetryPolicy, on_event: Box<dyn Fn(Event) + Send>) -> Worker {
-        Worker { fetcher, sink, policy, on_event, sess: None, wanted_playing: true, status: Status::Idle, ended: false, last_emit: Instant::now(), last_pos: 0.0 }
+        Worker { fetcher, sink, policy, on_event, sess: None, wanted_playing: true, status: Status::Idle, ended: false, last_emit: Instant::now(), last_pos: 0.0, fade_stop: None }
     }
 
     fn run(mut self, rx: Receiver<Cmd>) {
@@ -209,7 +226,15 @@ impl Worker {
             }
             let worked = self.pump();
             self.update_status();
+            self.finish_fade();
             if !worked { std::thread::sleep(Duration::from_millis(5)); }
+        }
+    }
+
+    /// The end of a fade-out: everything that was to be heard has been played.
+    fn finish_fade(&mut self) {
+        if let Some(t) = self.fade_stop {
+            if self.ended || self.sink.played_frames() >= t { self.command(Cmd::Stop); }
         }
     }
 
@@ -261,7 +286,14 @@ impl Worker {
 
     fn command(&mut self, c: Cmd) {
         match c {
-            Cmd::Load { url, start_at, autoplay } => self.load(url, start_at, autoplay),
+            Cmd::Load { url, start_at, autoplay, fade_in } => self.load(url, start_at, autoplay, fade_in),
+            Cmd::FadeOut(seconds) => {
+                let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+                if self.sess.is_none() || self.ended || seconds == 0.0 { self.command(Cmd::Stop); return; }
+                let from = self.sink.gain();
+                self.sink.set_gain_ramp(from, 0.0, seconds);
+                self.fade_stop = Some(self.sink.played_frames() + (seconds * self.sink.rate() as f64) as u64);
+            }
             Cmd::Play => {
                 self.wanted_playing = true;
                 self.sink.set_paused(false);
@@ -277,6 +309,7 @@ impl Worker {
             Cmd::Volume(v) => self.sink.set_volume(v),
             Cmd::Stop => {
                 self.sess = None;
+                self.fade_stop = None;
                 self.sink.flush();
                 self.ended = false;
                 self.status = Status::Idle;
@@ -286,9 +319,11 @@ impl Worker {
         }
     }
 
-    fn load(&mut self, url: String, start_at: f64, autoplay: bool) {
+    fn load(&mut self, url: String, start_at: f64, autoplay: bool, fade_in: f64) {
         self.sess = None;                                       // drops the old session: its threads stop
+        self.fade_stop = None;
         self.sink.flush();
+        self.sink.set_gain_ramp(0.0, 1.0, if fade_in.is_finite() { fade_in.max(0.0) } else { 0.0 });   // 0 seconds: full gain at once
         self.ended = false;
         self.wanted_playing = autoplay;
         self.sink.set_paused(!autoplay);
@@ -317,7 +352,7 @@ impl Worker {
         let Some(s) = &self.sess else { return };
         let Some(playlist) = s.playlist.clone() else {          // still opening: start again from the new place
             let (url, play) = (s.url.clone(), self.wanted_playing);
-            self.load(url, t, play);
+            self.load(url, t, play, 0.0);
             return;
         };
         let t = t.min(playlist.total_duration());

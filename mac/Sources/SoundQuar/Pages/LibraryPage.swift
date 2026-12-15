@@ -44,11 +44,10 @@ struct LibraryPage: View {
         .onAppear { model.loadIfNeeded() }
     }
 
-    private func play(_ url: URL?) { player.play(url) { nav.openURL($0) } }
-    /// A whole playlist, album, mix or chart (the app's own player when it is on, the site's player otherwise).
-    private func playPlaylist(_ r: PlaylistRef) { player.playPlaylist(r) { nav.openURL($0) } }
-    /// Plays `t` and then the rest of `list` (the app's own player; the site's player when that is off).
-    private func play(_ t: Track, in list: [Track]) { player.play(t, in: list) { nav.openURL($0) } }
+    /// A whole playlist, album, mix or chart.
+    private func playPlaylist(_ r: PlaylistRef) { player.playPlaylist(r) }
+    /// Plays `t` and then the rest of `list`.
+    private func play(_ t: Track, in list: [Track]) { player.play(t, in: list) }
     private func isPlaying(_ t: Track) -> Bool {
         player.state.hasTrack && (t.permalinkURL.map { u in player.state.trackURL.map { NavigationModel.samePage(u, $0) } ?? false } ?? false)
     }
@@ -90,8 +89,7 @@ struct LibraryPage: View {
                 VStack(alignment: .trailing, spacing: 10) {
                     if model.state == .ready, model.randomLikedTrack() != nil {
                         ActionButton(title: "Играть твой звук", symbol: "shuffle", accent: accent) {
-                            if Prefs.nativePlayback, let t = model.randomLikedTrack() { play(t, in: model.likedPool) }
-                            else { play(model.randomLikedTrack()?.permalinkURL) }
+                            if let t = model.randomLikedTrack() { play(t, in: model.likedPool) }
                         }
                     }
                     HStack(spacing: 6) {

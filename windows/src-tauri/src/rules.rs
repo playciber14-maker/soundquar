@@ -1,116 +1,9 @@
-//! Pure rules (no window, no WebView2), so they can be tested on any machine:
-//! - which calls the app's own window may make on the site, with checked arguments;
-//! - when the site page may ask for a real mouse click.
+//! Pure rules (no window, no WebView2), so they can be tested on any machine: which calls the app's own window may make on
+//! the site, with checked arguments. Since 0.8.0 the site never plays music (the app's own player does): it may only be told to
+//! pause and to keep its sound at zero, be asked for its state, and serve the app's API reads and writes. It can no longer be
+//! told to start, seek, like or shuffle, and it may not ask for real mouse clicks.
 
 use serde_json::Value;
-use std::time::{Duration, Instant};
-
-/// How long after a command the page may ask for a real click, and how many clicks.
-const PLAY_WINDOW: Duration = Duration::from_secs(30); // page load + button search + a retry
-const PLAY_CLICKS: u8 = 4;
-const ACTION_WINDOW: Duration = Duration::from_millis(1500);
-const ACTION_CLICKS: u8 = 2;
-
-#[derive(Default, Debug)]
-pub struct ClickGrants {
-    play_until: Option<Instant>,
-    play_left: u8,
-    action_until: Option<Instant>,
-    action_left: u8,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClickKind {
-    Play,
-    Action,
-}
-
-impl ClickGrants {
-    /// Called when the app's own window sends a command that may need a real click.
-    pub fn grant(&mut self, kind: ClickKind, now: Instant) {
-        match kind {
-            ClickKind::Play => {
-                self.play_until = Some(now + PLAY_WINDOW);
-                self.play_left = PLAY_CLICKS;
-            }
-            ClickKind::Action => {
-                self.action_until = Some(now + ACTION_WINDOW);
-                self.action_left = ACTION_CLICKS;
-            }
-        }
-    }
-
-    /// Called when the page asks for a click. True once per grant click; false if nobody asked for it.
-    pub fn take(&mut self, kind: ClickKind, now: Instant) -> bool {
-        let (until, left) = match kind {
-            ClickKind::Play => (&mut self.play_until, &mut self.play_left),
-            ClickKind::Action => (&mut self.action_until, &mut self.action_left),
-        };
-        match *until {
-            Some(t) if now <= t && *left > 0 => {
-                *left -= 1;
-                true
-            }
-            _ => false,
-        }
-    }
-}
-
-/// A start-by-address command that arrived while the site page was still loading (or was just reloaded
-/// for a retry). Run by the page-load handler once the page has finished loading, or by a fallback timer
-/// if it never reports that. `set` hands out a number, so a late timer of an older request cannot run a
-/// newer request before its page has loaded.
-const PENDING_WINDOW: Duration = Duration::from_secs(40);
-
-#[derive(Default, Debug)]
-pub struct PendingPlay {
-    js: Option<String>,
-    until: Option<Instant>,
-    id: u64,
-}
-
-impl PendingPlay {
-    pub fn set(&mut self, js: String, now: Instant) -> u64 {
-        self.id += 1;
-        self.js = Some(js);
-        self.until = Some(now + PENDING_WINDOW);
-        self.id
-    }
-    /// The waiting command, if there is one that has not expired. `only` restricts it to one request (the timer's).
-    pub fn take(&mut self, only: Option<u64>, now: Instant) -> Option<String> {
-        if only.is_some_and(|i| i != self.id) {
-            return None;
-        }
-        let fresh = self.until.is_some_and(|t| now <= t);
-        let js = self.js.take();
-        self.until = None;
-        if fresh { js } else { None }
-    }
-    #[cfg(test)]
-    pub fn waiting(&self) -> bool {
-        self.js.is_some()
-    }
-}
-
-/// "reloadPlay" is a start-by-address command that first reloads the site page (the one automatic retry
-/// of the app's own window). Returns whether it is one and the name whose arguments are checked.
-pub fn split_reload(name: &str) -> (bool, &str) {
-    if name == "reloadPlay" { (true, "playUrl") } else { (false, name) }
-}
-
-/// What a command needs from the click permission.
-pub fn click_kind_of(name: &str) -> Option<ClickKind> {
-    match name {
-        "playUrl" => Some(ClickKind::Play),
-        "seekTo" | "toggleLike" | "setShuffle" => Some(ClickKind::Action),
-        _ => None,
-    }
-}
-
-fn is_soundcloud(url: &tauri::Url) -> bool {
-    let host = url.host_str().unwrap_or("");
-    url.scheme() == "https" && (host == "soundcloud.com" || host.ends_with(".soundcloud.com"))
-}
 
 // ---- Reading the user's data through the site's own session (apiGet) ---------------------------------
 
@@ -193,36 +86,19 @@ pub fn build_call(name: &str, args: &Value) -> Result<String, String> {
     };
     let lit = |v: &Value| serde_json::to_string(v).map_err(|e| e.to_string());
     match name {
+        // The site never plays: "pause" is the only command left (used when someone pressed Play in the site window).
         "command" => {
             let n = arr.first().and_then(Value::as_str).ok_or("bad_args")?;
-            if !matches!(n, "play" | "pause" | "toggle" | "next" | "previous") {
+            if n != "pause" || arr.len() != 1 {
                 return Err("unknown_command".into());
             }
-            Ok(format!("window.__cumulus && window.__cumulus.command({})", lit(&arr[0])?))
+            Ok("window.__cumulus && window.__cumulus.command(\"pause\")".into())
         }
-        "resend" | "toggleLike" => {
+        "resend" => {
             if !arr.is_empty() {
                 return Err("bad_args".into());
             }
-            Ok(format!("window.__cumulus && window.__cumulus.{name}()"))
-        }
-        "playUrl" => {
-            let s = arr.first().and_then(Value::as_str).ok_or("bad_args")?;
-            if s.len() > 600 {
-                return Err("bad_url".into());
-            }
-            let u: tauri::Url = s.parse().map_err(|_| "bad_url".to_string())?;
-            if !is_soundcloud(&u) {
-                return Err("host_not_allowed".into());
-            }
-            Ok(format!("window.__cumulus && window.__cumulus.playUrl({})", lit(&arr[0])?))
-        }
-        "seekTo" => {
-            let f = arr.first().and_then(Value::as_f64).ok_or("bad_args")?;
-            if !f.is_finite() || !(0.0..=1.0).contains(&f) {
-                return Err("bad_args".into());
-            }
-            Ok(format!("window.__cumulus && window.__cumulus.seekTo({f})"))
+            Ok("window.__cumulus && window.__cumulus.resend()".into())
         }
         "apiGet" => {
             let id = arr.first().and_then(Value::as_str).ok_or("bad_args")?;
@@ -262,10 +138,6 @@ pub fn build_call(name: &str, args: &Value) -> Result<String, String> {
                 _ => Err("bad_args".into()),
             }
         }
-        "setShuffle" => {
-            let b = arr.first().and_then(Value::as_bool).ok_or("bad_args")?;
-            Ok(format!("window.__cumulus && window.__cumulus.setShuffle({b})"))
-        }
         "setVolume" => {
             let v = arr.first().and_then(Value::as_f64).ok_or("bad_args")?;
             let m = arr.get(1).and_then(Value::as_bool).ok_or("bad_args")?;
@@ -278,124 +150,31 @@ pub fn build_call(name: &str, args: &Value) -> Result<String, String> {
     }
 }
 
-/// Reads a click request out of a page message: `{playClick:[x,y]}` or `{actionClick:[x,y]}`.
-pub fn click_request(payload: &Value) -> Option<(ClickKind, f64, f64)> {
-    for (key, kind) in [("playClick", ClickKind::Play), ("actionClick", ClickKind::Action)] {
-        if let Some(a) = payload.get(key).and_then(Value::as_array) {
-            let x = a.first().and_then(Value::as_f64)?;
-            let y = a.get(1).and_then(Value::as_f64)?;
-            if x.is_finite() && y.is_finite() && (0.0..=4000.0).contains(&x) && (0.0..=4000.0).contains(&y) {
-                return Some((kind, x, y));
-            }
-            return None;
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
     #[test]
-    fn clicks_need_a_fresh_grant() {
-        let t0 = Instant::now();
-        let mut g = ClickGrants::default();
-        assert!(!g.take(ClickKind::Action, t0), "no grant, no click");
-        g.grant(ClickKind::Action, t0);
-        assert!(g.take(ClickKind::Action, t0 + Duration::from_millis(500)));
-        assert!(g.take(ClickKind::Action, t0 + Duration::from_millis(900)));
-        assert!(!g.take(ClickKind::Action, t0 + Duration::from_millis(1000)), "only 2 clicks per grant");
-        g.grant(ClickKind::Action, t0);
-        assert!(!g.take(ClickKind::Action, t0 + Duration::from_millis(1600)), "expired");
-    }
-
-    #[test]
-    fn play_and_action_grants_are_separate() {
-        let t0 = Instant::now();
-        let mut g = ClickGrants::default();
-        g.grant(ClickKind::Play, t0);
-        assert!(!g.take(ClickKind::Action, t0));
-        assert!(g.take(ClickKind::Play, t0 + Duration::from_secs(10)));
-        assert!(!g.take(ClickKind::Play, t0 + Duration::from_secs(31)), "play window is 30 s");
-    }
-
-    #[test]
-    fn a_new_grant_after_the_old_one_ran_out() {
-        // The retry gives a fresh grant: the old one is long gone, the new one works again.
-        let t0 = Instant::now();
-        let mut g = ClickGrants::default();
-        g.grant(ClickKind::Play, t0);
-        assert!(!g.take(ClickKind::Play, t0 + Duration::from_secs(31)));
-        let t1 = t0 + Duration::from_secs(40);
-        g.grant(ClickKind::Play, t1);
-        for i in 0..4 {
-            assert!(g.take(ClickKind::Play, t1 + Duration::from_secs(i)), "click {i} of 4");
-        }
-        assert!(!g.take(ClickKind::Play, t1 + Duration::from_secs(5)), "only 4 play clicks per grant");
-    }
-
-    #[test]
-    fn pending_play_waits_for_the_page() {
-        let t0 = Instant::now();
-        let mut p = PendingPlay::default();
-        assert!(p.take(None, t0).is_none(), "nothing waiting");
-        let id = p.set("a()".into(), t0);
-        assert!(p.waiting());
-        assert_eq!(p.take(None, t0 + Duration::from_secs(3)).as_deref(), Some("a()"));
-        assert!(!p.waiting());
-        assert!(p.take(None, t0 + Duration::from_secs(4)).is_none(), "taken once");
-        let _ = id;
-    }
-
-    #[test]
-    fn pending_play_expires_and_a_late_timer_cannot_run_a_newer_request() {
-        let t0 = Instant::now();
-        let mut p = PendingPlay::default();
-        let old = p.set("old()".into(), t0);
-        let new = p.set("new()".into(), t0 + Duration::from_secs(5));
-        assert_ne!(old, new);
-        assert!(p.take(Some(old), t0 + Duration::from_secs(8)).is_none(), "the timer of the older request does nothing");
-        assert!(p.waiting(), "the newer request is still waiting");
-        assert_eq!(p.take(Some(new), t0 + Duration::from_secs(20)).as_deref(), Some("new()"));
-        let id = p.set("x()".into(), t0);
-        assert!(p.take(Some(id), t0 + Duration::from_secs(41)).is_none(), "expired after 40 s");
-        assert!(!p.waiting(), "an expired request is dropped");
-    }
-
-    #[test]
-    fn reload_play_is_a_play_url_with_checked_arguments() {
-        assert_eq!(split_reload("reloadPlay"), (true, "playUrl"));
-        assert_eq!(split_reload("playUrl"), (false, "playUrl"));
-        assert_eq!(split_reload("command"), (false, "command"));
-        // the arguments are checked as for playUrl
-        let (_, n) = split_reload("reloadPlay");
-        assert!(build_call(n, &json!(["https://soundcloud.com/a/b"])).is_ok());
-        assert!(build_call(n, &json!(["https://evil.example/a/b"])).is_err());
-        assert_eq!(click_kind_of(n), Some(ClickKind::Play), "a retried start gets a play grant too");
-    }
-
-    #[test]
-    fn click_kinds_of_commands() {
-        assert_eq!(click_kind_of("playUrl"), Some(ClickKind::Play));
-        assert_eq!(click_kind_of("seekTo"), Some(ClickKind::Action));
-        assert_eq!(click_kind_of("toggleLike"), Some(ClickKind::Action));
-        assert_eq!(click_kind_of("setShuffle"), Some(ClickKind::Action));
-        assert_eq!(click_kind_of("command"), None);
-        assert_eq!(click_kind_of("setVolume"), None);
-    }
-
-    #[test]
     fn builds_known_calls() {
-        assert_eq!(build_call("command", &json!(["toggle"])).unwrap(), "window.__cumulus && window.__cumulus.command(\"toggle\")");
-        assert_eq!(build_call("seekTo", &json!([0.25])).unwrap(), "window.__cumulus && window.__cumulus.seekTo(0.25)");
-        assert_eq!(build_call("setShuffle", &json!([false])).unwrap(), "window.__cumulus && window.__cumulus.setShuffle(false)");
-        assert_eq!(build_call("toggleLike", &Value::Null).unwrap(), "window.__cumulus && window.__cumulus.toggleLike()");
+        assert_eq!(build_call("command", &json!(["pause"])).unwrap(), "window.__cumulus && window.__cumulus.command(\"pause\")");
+        assert_eq!(build_call("resend", &Value::Null).unwrap(), "window.__cumulus && window.__cumulus.resend()");
         assert_eq!(build_call("setVolume", &json!([0.5, true])).unwrap(), "window.__sqSetVolume && window.__sqSetVolume(0.5, true)");
-        let url = "https://soundcloud.com/a/b?in=a/sets/c#sq-row=/a/b";
-        let js = build_call("playUrl", &json!([url])).unwrap();
-        assert!(js.starts_with("window.__cumulus && window.__cumulus.playUrl(\"https://soundcloud.com/a/b"));
+        assert_eq!(build_call("setVolume", &json!([0, true])).unwrap(), "window.__sqSetVolume && window.__sqSetVolume(0, true)");
+    }
+
+    #[test]
+    fn the_site_can_no_longer_be_told_to_play() {
+        // 0.8.0: the app's own player plays everything; the site may only be paused
+        for c in ["play", "toggle", "next", "previous"] {
+            assert!(build_call("command", &json!([c])).is_err(), "{c}");
+        }
+        assert!(build_call("command", &json!(["pause", "x"])).is_err());
+        assert!(build_call("playUrl", &json!(["https://soundcloud.com/a/b"])).is_err());
+        assert!(build_call("reloadPlay", &json!(["https://soundcloud.com/a/b"])).is_err());
+        assert!(build_call("seekTo", &json!([0.5])).is_err());
+        assert!(build_call("toggleLike", &Value::Null).is_err());
+        assert!(build_call("setShuffle", &json!([true])).is_err());
     }
 
     #[test]
@@ -403,23 +182,14 @@ mod tests {
         assert!(build_call("eval", &json!(["alert(1)"])).is_err());
         assert!(build_call("command", &json!(["alert(1)"])).is_err());
         assert!(build_call("command", &json!([5])).is_err());
-        assert!(build_call("seekTo", &json!([1.5])).is_err());
-        assert!(build_call("seekTo", &json!([-0.1])).is_err());
-        assert!(build_call("seekTo", &json!(["0.5"])).is_err());
         assert!(build_call("setVolume", &json!([0.5])).is_err());
         assert!(build_call("setVolume", &json!([2.0, false])).is_err());
-        assert!(build_call("playUrl", &json!(["https://evil.example/soundcloud.com"])).is_err());
-        assert!(build_call("playUrl", &json!(["http://soundcloud.com/a/b"])).is_err());
-        assert!(build_call("playUrl", &json!(["https://soundcloud.com.evil.example/a"])).is_err());
-        assert!(build_call("playUrl", &json!(["javascript:alert(1)"])).is_err());
         assert!(build_call("resend", &json!([1])).is_err());
-        assert!(build_call("toggleLike", &json!({"a": 1})).is_err());
     }
 
     #[test]
     fn quotes_in_arguments_stay_data() {
-        let url = "https://soundcloud.com/a\"+alert(1)+\"/b";
-        let js = build_call("playUrl", &json!([url])).unwrap();
+        let js = build_call("apiGet", &json!(["r1", "/search/tracks?q=a\"+alert(1)+\""])).unwrap();
         assert!(js.contains("\\\"+alert(1)+\\\""), "the quote is escaped: {js}");
     }
 
@@ -490,15 +260,5 @@ mod tests {
         ] {
             assert!(build_call("apiWrite", &bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn reads_click_requests() {
-        assert_eq!(click_request(&json!({"playClick": [10.5, 20.0]})), Some((ClickKind::Play, 10.5, 20.0)));
-        assert_eq!(click_request(&json!({"actionClick": [1, 2]})), Some((ClickKind::Action, 1.0, 2.0)));
-        assert_eq!(click_request(&json!({"playClick": [-1, 2]})), None);
-        assert_eq!(click_request(&json!({"playClick": [99999, 2]})), None);
-        assert_eq!(click_request(&json!({"playClick": "x"})), None);
-        assert_eq!(click_request(&json!({"title": "t"})), None);
     }
 }

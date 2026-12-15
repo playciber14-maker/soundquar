@@ -3,8 +3,7 @@ import { ApiClient } from './api';
 import { TrackPool } from './catalog-model';
 import { DataApi } from './data';
 import { FakeSite } from './fakesite';
-import { parseTrack } from './models';
-import { PlaylistModel, kindOf, parsePlaylistDetail, refFromCatalog, startUrls, type PlaylistRef } from './playlist';
+import { PlaylistModel, kindOf, parsePlaylistDetail, refFromCatalog, type PlaylistRef } from './playlist';
 
 const ref = (over: Partial<PlaylistRef> = {}): PlaylistRef => ({
   id: '77', isSystem: false, title: 'Card title', subtitle: 'Card owner', artworkUrl: null, permalinkUrl: null, trackCount: 3, likes: 5, isAlbum: false, genre: null, ...over,
@@ -152,16 +151,3 @@ describe('PlaylistModel', () => {
   });
 });
 
-describe('startUrls', () => {
-  const t = parseTrack(trackJson(7))!;
-  test('a playlist with a /sets/ address starts from its own row first, then inside it, then alone', () => {
-    const u = startUrls({ permalinkUrl: 'https://soundcloud.com/dj/sets/night-drive' }, t);
-    expect(u[0]).toBe('https://soundcloud.com/dj/sets/night-drive#sq-row=%2Fart1%2Fsong-7');
-    expect(u[1]).toBe('https://soundcloud.com/art1/song-7?in=dj/sets/night-drive');
-    expect(u[2]).toBe('https://soundcloud.com/art1/song-7');
-  });
-  test('a chart or mix (no /sets/) starts the track alone; a track without an address gives nothing', () => {
-    expect(startUrls({ permalinkUrl: null }, t)).toEqual(['https://soundcloud.com/art1/song-7']);
-    expect(startUrls({ permalinkUrl: 'https://soundcloud.com/dj/sets/x' }, { ...t, permalinkUrl: null })).toEqual([]);
-  });
-});

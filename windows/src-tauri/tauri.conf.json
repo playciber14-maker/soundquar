@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SoundQuar",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "identifier": "app.soundquar.win",
   "build": { "frontendDist": "../app/dist", "beforeBuildCommand": "npm --prefix app run build" },
   "app": {

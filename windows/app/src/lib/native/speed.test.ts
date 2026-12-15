@@ -117,11 +117,12 @@ describe('the next track, ready in advance', () => {
   afterEach(() => vi.useRealTimers());
 
   function rig() {
-    const api = new FakeApi(), engine = new FakeEngine(), logs: string[] = [], fallbacks: string[] = [];
+    const api = new FakeApi(), engine = new FakeEngine(), logs: string[] = [];
     let t = 0;
-    const pb = new NativePlayback({ api, engine, emit: () => undefined, fallback: (u) => fallbacks.push(u), now: () => t, sleep: async () => undefined, log: (o, c) => logs.push(`${o} ${c}`) });
+    const pb = new NativePlayback({ api, engine, emit: () => undefined, now: () => t, sleep: async () => undefined, log: (o, c) => logs.push(`${o} ${c}`) });
     const start = async () => { pb.playTracks([track(1), track(2), track(3)], 1); await flush(); engine.emit('loading'); engine.emit('playing', 0); await flush(); };
-    return { api, engine, pb, logs, fallbacks, start, wait: (ms: number) => { t += ms; } };
+    const skips = () => logs.filter((l) => l.startsWith('engine_skip')).length;
+    return { api, engine, pb, logs, skips, start, wait: (ms: number) => { t += ms; } };
   }
 
   it('is asked for once while a track plays, and used without asking again', async () => {
@@ -155,11 +156,11 @@ describe('the next track, ready in advance', () => {
     await flush();
     r.engine.emit('loading'); r.engine.emit('failed', 0, 200, { message: 'http 403', permanent: true });
     await flush();
-    expect(r.fallbacks).toEqual([]);
+    expect(r.skips()).toBe(0);
     expect(r.api.requests.filter((p) => p === '/tracks/2')).toHaveLength(2);
     r.engine.emit('loading'); r.engine.emit('failed', 0, 200, { message: 'http 403', permanent: true });
     await flush();
-    expect(r.fallbacks).toHaveLength(1);                         // the fresh address failed too: now it is the track
+    expect(r.skips()).toBe(1);                                   // the fresh address failed too: now it is the track
   });
 
   it('the mark of a prepared address does not stick to the next track', async () => {
@@ -180,6 +181,6 @@ describe('the next track, ready in advance', () => {
     r.pb.command('next');
     await flush();
     expect(r.engine.loads.at(-1)!.url).toContain('/2/playlist.m3u8');
-    expect(r.fallbacks).toEqual([]);
+    expect(r.skips()).toBe(0);
   });
 });

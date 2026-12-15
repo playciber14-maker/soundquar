@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mini-back"
+description = "Enables the mini_back command without any pre-configured scope."
+commands.allow = ["mini_back"]
+
+[[permission]]
+identifier = "deny-mini-back"
+description = "Denies the mini_back command without any pre-configured scope."
+commands.deny = ["mini_back"]

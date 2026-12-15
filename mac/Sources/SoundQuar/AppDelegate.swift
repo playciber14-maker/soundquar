@@ -3,7 +3,7 @@ import WebKit
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var mainWindow: MainWindowController!
     let discord = DiscordPresence()
 
@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let discord = self.discord
         mainWindow.nowPlaying.onChange = { discord.update($0) }
         applyDiscordSettings()
+        mainWindow.mini.applyHotKey()
         mainWindow.load()
         mainWindow.show()
         SplashOverlay.show(in: mainWindow.window)          // ASCII hands while the app loads underneath
@@ -23,6 +24,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let link = CommandLine.arguments[i + 1]
             let api = mainWindow.api
             Task { await NativeSpike.run(link: link, api: api) }
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--native-dump"), CommandLine.arguments.count > i + 2 {
+            let arg = CommandLine.arguments[i + 1], folder = CommandLine.arguments[i + 2]
+            let api = mainWindow.api
+            Task { await NativeDump.run(arg: arg, folder: folder, api: api) }
         }
     }
 
@@ -96,17 +102,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item("Play / Pause", #selector(playPause), "p", mods: [.command, .option], target: self),
             item("Next Track", #selector(nextTrack), String(UnicodeScalar(NSRightArrowFunctionKey)!), target: self),
             item("Previous Track", #selector(previousTrack), String(UnicodeScalar(NSLeftArrowFunctionKey)!), target: self),
+            .separator(),
+            sleepMenu(),
         ]))
 
         main.addItem(submenu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
             item("Close", #selector(NSWindow.performClose(_:)), "w"),
             item("Show SoundQuar", #selector(showMain), "0", target: self),
+            .separator(),
+            item("Player Card", #selector(togglePlayerCard), "m", mods: [.command, .shift], target: self),
+            item("Mini Player", #selector(toggleMiniPlayer), "m", mods: [.command, .option, .control], target: self),
         ]))
 
         NSApp.mainMenu = main
         NSApp.windowsMenu = main.items.last?.submenu
     }
+
+    /// "Sleep Timer": the minutes are the items' tags, 0 is the end of the track, -1 turns it off.
+    private func sleepMenu() -> NSMenuItem {
+        func choice(_ title: String, _ tag: Int) -> NSMenuItem {
+            let i = item(title, #selector(setSleepTimer(_:)), target: self); i.tag = tag; return i
+        }
+        let root = submenu("Sleep Timer", SleepMode.minuteChoices.map { choice("\($0) Minutes", $0) }
+            + [choice("End of Track", 0), .separator(), choice("Turn Off", -1)])
+        root.title = "Sleep Timer"
+        return root
+    }
+
+    @objc func setSleepTimer(_ i: NSMenuItem) {
+        let sleep = mainWindow.nowPlaying.sleep
+        switch i.tag {
+        case -1: sleep.cancel()
+        case 0: sleep.start(.endOfTrack)
+        default: sleep.start(.minutes(i.tag))
+        }
+    }
+
+    func validateMenuItem(_ i: NSMenuItem) -> Bool {
+        let sleep = mainWindow.nowPlaying.sleep, mini = mainWindow.mini
+        switch i.action {
+        case #selector(setSleepTimer(_:)):
+            i.state = i.tag >= 0 && sleep.mode == (i.tag == 0 ? .endOfTrack : .minutes(i.tag)) ? .on : .off
+            return i.tag == -1 ? sleep.mode != nil : i.tag == 0 ? sleep.canEndWithTrack : mainWindow.nowPlaying.state.hasTrack
+        case #selector(toggleMiniPlayer): i.state = mini.windowOpen ? .on : .off
+        case #selector(togglePlayerCard): i.state = mini.cardOpen ? .on : .off
+        default: break
+        }
+        return true
+    }
+
+    @objc func toggleMiniPlayer() { mainWindow.mini.toggleWindow() }
+    @objc func togglePlayerCard() { mainWindow.mini.toggleCard() }
 
     @objc func reload() { mainWindow.navigation.reload() }
     @objc func goBack() { mainWindow.navigation.back() }

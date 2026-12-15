@@ -128,10 +128,14 @@ final class NavigationModel: ObservableObject {
         return catalogQuery.text
     }
 
+    /// A soundcloud.com address pasted into the top bar's search: it is played, not searched for.
+    var onPlayLink: ((URL) -> Void)?
+
     /// The top bar's search opens SoundQuar's search in the Catalog (not the site's search page).
     func submitSearch() {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+        if let link = LinkTarget.link(in: q), let onPlayLink { onPlayLink(link); return }
         page = .catalog
         catalogQuery = (q, catalogQuery.tick + 1)
     }

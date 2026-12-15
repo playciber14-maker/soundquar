@@ -47,7 +47,7 @@ export function LibraryPage({ model, player, view, onOpenPlaylist }: { model: Li
   const play = (t: Track) => player.playTracks(t, listWith(t, s?.liked, s?.recent, s?.likedPool));
   const isPlaying = (t: Track) => view.hasTrack && samePage(t.permalinkUrl, view.track.url);
   const openPl = (p: PlaylistItem) => onOpenPlaylist(refFromItem(p));
-  const playPl = (p: PlaylistItem) => { if (p.permalinkUrl) player.playUrl(p.permalinkUrl); else openPl(p); };
+  const playPl = (p: PlaylistItem) => player.playList({ id: String(p.id), isSystem: false });
   const yourSound = useMemo(() => s?.likedPool ?? [], [s]);
 
   return (

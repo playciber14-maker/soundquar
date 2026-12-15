@@ -1,17 +1,21 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { SiteState } from '../player';
-import { LADDER_MS, MAX_RECOVERIES, NativePlayback, START_TIMEOUT_MS, STALE_AFTER_MS, STALL_TIMEOUT_MS } from './playback';
+import { LADDER_MS, MAX_RECOVERIES, MAX_SKIPS, NOTICE_NO_DEVICE, NOTICE_PREVIEW, NOTICE_TOO_MANY, NativePlayback, START_TIMEOUT_MS, STALE_AFTER_MS, STALL_TIMEOUT_MS, skipReason } from './playback';
 import { makeBackends } from './backends';
 import { FakeApi, FakeEngine, httpError, track } from './testkit';
 
-interface Rig { pb: NativePlayback; eng: FakeEngine; api: FakeApi; msgs: unknown[]; fallbacks: string[]; clock: { t: number }; states(): SiteState[]; last(): SiteState }
+interface Rig { pb: NativePlayback; eng: FakeEngine; api: FakeApi; msgs: unknown[]; clock: { t: number }; states(): SiteState[]; last(): SiteState; notices(): string[]; skipped(): string[] }
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+/** Long enough for a chain of skips (each skip starts the next track through several promises). */
+const settle = async () => { for (let i = 0; i < 20; i++) await flush(); };
 
 function rig(withAccount = false): Rig {
-  const eng = new FakeEngine(), api = new FakeApi(), msgs: unknown[] = [], fallbacks: string[] = [], clock = { t: 1_000_000 };
-  const pb = new NativePlayback({ api, engine: eng, emit: (m) => msgs.push(m), fallback: (u) => fallbacks.push(u), now: () => clock.t, sleep: async () => undefined, random: () => 0.5, account: withAccount ? makeBackends(api) : undefined });
+  const eng = new FakeEngine(), api = new FakeApi(), msgs: unknown[] = [], clock = { t: 1_000_000 };
+  const pb = new NativePlayback({ api, engine: eng, emit: (m) => msgs.push(m), now: () => clock.t, sleep: async () => undefined, random: () => 0.5, account: withAccount ? makeBackends(api) : undefined });
   const states = () => msgs.filter((m): m is SiteState => typeof (m as SiteState).title === 'string');
-  return { pb, eng, api, msgs, fallbacks, clock, states, last: () => states().at(-1)! };
+  const notices = () => msgs.filter((m): m is { notice: string } => typeof (m as { notice?: unknown }).notice === 'string').map((m) => m.notice);
+  const skipped = () => notices().filter((n) => n !== NOTICE_PREVIEW);
+  return { pb, eng, api, msgs, clock, states, last: () => states().at(-1)!, notices, skipped };
 }
 const list = [track(1), track(2), track(3)];
 /** The engine answers a load the way the real one does. */
@@ -210,37 +214,98 @@ describe('when something breaks', () => {
     await flush();
     expect(r.api.count('/tracks/1')).toBe(3);
     expect(r.eng.loads).toHaveLength(1);
-    expect(r.fallbacks).toEqual([]);
+    expect(r.skipped()).toEqual([]);
   });
-  test('four temporary errors in a row hand the track to the site', async () => {
+  test('four temporary errors in a row: the track is skipped with a message and the next one plays', async () => {
     const r = rig();
     r.api.failures['/tracks/1'] = [httpError(500), httpError(500), httpError(500), httpError(500)];
     r.pb.playTracks(list, 1);
-    await flush();
+    await settle();
     expect(r.api.count('/tracks/1')).toBe(LADDER_MS.length);
-    expect(r.fallbacks).toEqual(['https://soundcloud.com/a/t1']);
-    expect(r.pb.isActive).toBe(false);
-    expect(r.eng.loads).toHaveLength(0);
+    expect(r.skipped()).toEqual(['Не удалось сыграть «Track 1»: не загрузился. Включаю следующий.']);
+    expect(r.pb.isActive).toBe(true);
+    expect(r.eng.loads).toHaveLength(1);
+    expect(r.eng.loads[0].url).toContain('/2/');
+    expect(r.last().title).toBe('Track 2');
   });
-  test('closed, preview-only and other-format tracks go to the site at once', async () => {
-    for (const setup of [(a: FakeApi) => { a.failures['/tracks/1'] = [httpError(404)]; }, (a: FakeApi) => { a.presets = [{ preset: 'aac_160k', protocol: 'hls', snipped: true }]; }, (a: FakeApi) => { a.presets = [{ preset: 'mp3_1_0', protocol: 'progressive', mime: 'audio/mpeg' }]; }]) {
+  test('closed and other-format tracks are skipped at once, without asking again', async () => {
+    for (const [setup, why] of [
+      [(a: FakeApi) => { a.failures['/tracks/1'] = [httpError(404)]; }, 'трек удалён'],
+      [(a: FakeApi) => { a.failures['/tracks/1'] = [httpError(403)]; }, 'трек закрыт или недоступен в твоей стране'],
+      [(a: FakeApi) => { a.presets = [{ preset: 'mp3_1_0', protocol: 'progressive', mime: 'audio/mpeg' }]; }, 'этот формат звука не поддерживается'],
+    ] as const) {
       const r = rig();
       setup(r.api);
       r.pb.playTracks(list, 1);
       await flush();
-      expect(r.fallbacks, 'site gets it').toEqual(['https://soundcloud.com/a/t1']);
+      expect(r.skipped()[0]).toBe(`Не удалось сыграть «Track 1»: ${why}. Включаю следующий.`);
       expect(r.api.count('/tracks/1')).toBe(1);
-      expect(r.pb.isActive).toBe(false);
+      expect(r.pb.isActive).toBe(true);
     }
   });
-  test('no sound device: the engine refuses, the site plays', async () => {
+  test('a Go+ track plays its 30-second preview, with a message once', async () => {
+    const r = rig();
+    r.api.presets = [{ preset: 'aac_160k', protocol: 'hls', snipped: true }];
+    r.pb.playTracks(list, 1);
+    await flush();
+    expect(r.eng.loads).toHaveLength(1);
+    expect(r.notices()).toEqual([NOTICE_PREVIEW]);
+    r.eng.emit('loading'); r.eng.emit('playing', 1, 30);
+    expect(r.last().duration).toBe(30);
+    r.eng.emit('failed', 2, 30, { message: 'http_500', permanent: false });   // a reload of the same preview: no second message
+    await flush();
+    expect(r.notices()).toEqual([NOTICE_PREVIEW]);
+  });
+  test('no sound device: the player stops with a message, skips nothing, and Play tries again', async () => {
     const r = rig();
     r.eng.failLoad = new Error('no_sound_device: none');
     r.pb.playTracks(list, 1);
     await flush();
-    expect(r.fallbacks).toHaveLength(1);
+    expect(r.notices()).toEqual([NOTICE_NO_DEVICE]);
+    expect(r.api.count('/tracks/2')).toBe(0);
+    expect(r.pb.isActive).toBe(true);
+    expect(r.last()).toMatchObject({ title: 'Track 1', playing: false });
+    expect(r.msgs).toContainEqual({ playResult: 'started' });           // the bar stops waiting
+    r.eng.emit('idle');                                                  // the engine's stop must not change the stopped state
+    r.eng.failLoad = null;
+    r.pb.command('play');
+    await flush();
+    expect(r.eng.loads).toHaveLength(1);
+    expect(r.eng.loads[0].url).toContain('/1/');
   });
-  test('a broken stream is loaded again from where it stood, three times, then the site', async () => {
+  test(`after ${MAX_SKIPS} tracks in a row could not be played the player stops instead of running through the list`, async () => {
+    const r = rig();
+    const many = Array.from({ length: 8 }, (_, i) => track(i + 1));
+    for (const t of many) r.api.failures[`/tracks/${t.id}`] = [httpError(404)];
+    r.pb.playTracks(many, 1);
+    await settle();
+    expect(r.skipped()).toHaveLength(MAX_SKIPS);
+    expect(r.skipped().at(-1)).toBe(NOTICE_TOO_MANY);
+    expect(r.api.count('/tracks/6')).toBe(0);
+    expect(r.last()).toMatchObject({ title: `Track ${MAX_SKIPS}`, playing: false });
+  });
+  test('a track that sounded resets the count of skips', async () => {
+    const r = rig();
+    const many = Array.from({ length: 10 }, (_, i) => track(i + 1));
+    for (const id of [1, 2, 3, 4, 6, 7, 8, 9]) r.api.failures[`/tracks/${id}`] = [httpError(404), httpError(404)];   // twice: the next track's address is also asked for in advance
+    r.pb.playTracks(many, 1);
+    await settle();
+    expect(r.last().title).toBe('Track 5');
+    r.eng.emit('loading'); r.eng.emit('playing', 1, 200);
+    r.pb.command('next');
+    await settle();
+    expect(r.last().title).toBe('Track 10');                            // four more skipped, then it plays: not stopped
+    expect(r.skipped()).not.toContain(NOTICE_TOO_MANY);
+  });
+  test('the last track of the queue that cannot be played: a message, and the player stops on it', async () => {
+    const r = rig();
+    r.api.failures['/tracks/3'] = [httpError(404)];
+    r.pb.playTracks(list, 3);
+    await flush();
+    expect(r.skipped()).toEqual(['Не удалось сыграть «Track 3»: трек удалён.']);
+    expect(r.last()).toMatchObject({ title: 'Track 3', playing: false });
+  });
+  test('a broken stream is loaded again from where it stood, three times, then the track is skipped', async () => {
     const r = rig();
     await start(r);
     r.eng.emit('playing', 30);
@@ -253,16 +318,48 @@ describe('when something breaks', () => {
     }
     r.eng.emit('failed', 30, 200, { message: 'http 500', permanent: false });
     await flush();
-    expect(r.eng.loads).toHaveLength(1 + MAX_RECOVERIES);
-    expect(r.fallbacks).toEqual(['https://soundcloud.com/a/t1']);
+    expect(r.skipped()).toHaveLength(1);
+    expect(r.eng.loads).toHaveLength(2 + MAX_RECOVERIES);
+    expect(r.eng.loads.at(-1)!.url).toContain('/2/');
   });
-  test('a permanent failure goes to the site without reloads', async () => {
+  test('a permanent failure before the first sound skips the track without reloads', async () => {
     const r = rig();
     await start(r);
-    r.eng.emit('failed', 3, 200, { message: 'http 403', permanent: true });
+    r.eng.emit('failed', 0, 200, { message: 'http_403', permanent: true });
     await flush();
-    expect(r.eng.loads).toHaveLength(1);
-    expect(r.fallbacks).toHaveLength(1);
+    expect(r.skipped()).toHaveLength(1);
+    expect(r.eng.loads).toHaveLength(2);
+    expect(r.eng.loads[1].url).toContain('/2/');
+  });
+  test('a 403 or 404 after the track has sounded is an expired address: a new one, from the same place', async () => {
+    for (const code of ['http_403', 'http_404']) {
+      const r = rig();
+      await start(r);
+      r.eng.emit('playing', 1500, 3600);
+      r.eng.emit('failed', 1500, 3600, { message: code, permanent: true });
+      await flush();
+      expect(r.skipped(), code).toEqual([]);
+      expect(r.api.count('/tracks/1')).toBe(2);
+      expect(r.eng.loads[1]).toMatchObject({ startAt: 1500, autoplay: true });
+      expect(r.eng.loads[1].url).toContain('/1/');
+    }
+  });
+  test('an expired address that keeps failing still ends in a skip (no endless reloads)', async () => {
+    const r = rig();
+    await start(r);
+    r.eng.emit('playing', 100, 3600);
+    for (let i = 0; i <= MAX_RECOVERIES; i++) {
+      r.eng.emit('failed', 100, 3600, { message: 'http_403', permanent: true });
+      await flush();
+      r.eng.emit('loading');
+    }
+    expect(r.skipped()).toHaveLength(1);
+  });
+  test('the reasons are said in words', () => {
+    expect(skipReason('http_451')).toBe('трек закрыт или недоступен в твоей стране');
+    expect(skipReason('no_media')).toBe('у трека нет звука');
+    expect(skipReason('engine_failed unsupported: encrypted position=0s')).toBe('этот формат звука не поддерживается');
+    expect(skipReason('stall position=3s')).toBe('не загрузился');
   });
   test('playing for a while after a reload makes the counter start over', async () => {
     const r = rig();
@@ -273,7 +370,7 @@ describe('when something breaks', () => {
       r.eng.emit('loading');
       r.eng.emit('playing', 30 + round * 20 + 15);
     }
-    expect(r.fallbacks).toEqual([]);
+    expect(r.skipped()).toEqual([]);
     expect(r.eng.loads).toHaveLength(6);
   });
   test('not playing after the start timeout counts as a failed try', async () => {

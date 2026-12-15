@@ -112,34 +112,6 @@ enum PlaylistLoader {
     }
 }
 
-/// A track opened "inside" a playlist (`…/track?in=owner/sets/name`): the site then queues the rest of
-/// the playlist after it instead of its own related tracks. SoundCloud-made playlists have no such
-/// address known to us, so their tracks are opened on their own.
-enum PlaylistContext {
-    /// The playlist's own page with the track to start from its track list ("#sq-row=/artist/track"):
-    /// started from there, the site queues the rest of the playlist after it, in order. nil without a
-    /// playlist page or a track address.
-    static func rowURL(track: URL?, playlist: URL?) -> URL? {
-        guard let track, let playlist, playlist.path.contains("/sets/"), !track.path.isEmpty,
-              var c = URLComponents(url: playlist, resolvingAgainstBaseURL: false) else { return nil }
-        c.query = nil
-        var allowed = CharacterSet.urlFragmentAllowed
-        allowed.remove(charactersIn: "#")
-        c.percentEncodedFragment = "sq-row=" + (track.path.addingPercentEncoding(withAllowedCharacters: allowed) ?? track.path)
-        return c.url
-    }
-
-    static func url(track: URL?, playlist: URL?) -> URL? {
-        guard let track else { return nil }
-        guard let playlist, playlist.path.contains("/sets/"),
-              var c = URLComponents(url: track, resolvingAgainstBaseURL: false) else { return track }
-        let path = String(playlist.path.drop(while: { $0 == "/" }))
-        guard !path.isEmpty else { return track }
-        c.queryItems = (c.queryItems ?? []).filter { $0.name != "in" } + [URLQueryItem(name: "in", value: path)]
-        return c.url ?? track
-    }
-}
-
 /// The open playlist page: header, the tracks in order (loaded in batches of 50 after the first answer),
 /// and the search inside it. Lists stay in memory for the session, so opening one again is instant.
 @MainActor
@@ -228,17 +200,6 @@ final class PlaylistModel: ObservableObject {
         totalCount = max(e.ids.count, list.count)
         durationMs = e.durationMs ?? list.reduce(0) { $0 + $1.durationMs }
         if let l = e.likes { likes = l }
-    }
-
-    /// The playlist's page with this track to start from its list (see PlaylistContext.rowURL).
-    func rowURL(for t: Track) -> URL? {
-        PlaylistContext.rowURL(track: t.permalinkURL, playlist: ref?.permalinkURL)
-    }
-
-    /// The address to play a track of this playlist with, so the rest of the playlist follows it.
-    func playURL(for t: Track) -> URL? {
-        guard let ref, !ref.isSystem else { return t.permalinkURL }
-        return PlaylistContext.url(track: t.permalinkURL, playlist: ref.permalinkURL)
     }
 
     // MARK: Previews

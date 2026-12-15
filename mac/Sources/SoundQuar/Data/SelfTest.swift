@@ -437,29 +437,6 @@ enum SelfTest {
         check(AppResources.string("themes/hide-site-player.css")?.contains("html.sq-v2 #content, html.sq-v2 .l-content { padding-bottom: 0") == true
               && AppResources.string("themes/hide-header.css")?.contains("html.sq-v2 body { grid-template-rows: 0px") == true,
               "logged-in pages: nothing pushes SoundCloud's page frame down")
-        // --- Stage 20: optimistic Play/Pause and skip
-        do {
-            let now = Date()
-            var cur = TrackState(); cur.title = "A"; cur.playing = true          // the bar after pressing Play
-            var expect: Bool? = true
-            var page = cur; page.playing = false                                  // the page has not caught up yet
-            Optimistic.merge(&page, current: cur, expect: &expect, until: now.addingTimeInterval(1), skipUntil: .distantPast, now: now)
-            check(page.playing && expect == true, "optimistic: a late report does not flip the button back while waiting")
-            var ok = cur; ok.playing = true
-            Optimistic.merge(&ok, current: cur, expect: &expect, until: now.addingTimeInterval(1), skipUntil: .distantPast, now: now)
-            check(ok.playing && expect == nil, "optimistic: the page agreeing ends the wait")
-            expect = true
-            var late = cur; late.playing = false
-            Optimistic.merge(&late, current: cur, expect: &expect, until: now.addingTimeInterval(-0.1), skipUntil: .distantPast, now: now)
-            check(!late.playing && expect == nil, "optimistic: after 1.5 s the page's state wins (rollback)")
-            var skipping = cur; skipping.skipping = true
-            var same = cur; var e2: Bool? = nil
-            Optimistic.merge(&same, current: skipping, expect: &e2, until: .distantPast, skipUntil: now.addingTimeInterval(1), now: now)
-            check(same.skipping, "optimistic: next pressed, same title reported: still dimmed")
-            var next = cur; next.title = "B"
-            Optimistic.merge(&next, current: skipping, expect: &e2, until: .distantPast, skipUntil: now.addingTimeInterval(1), now: now)
-            check(!next.skipping, "optimistic: the new track ends the skip state")
-        }
         check(MainActor.assumeIsolated { ScrollActivity.touch(); return ScrollActivity.active },
               "scrolling: hover effects pause while a page scrolls")
         check(AppResources.string("bridge.js")?.contains("MutationObserver") == true
@@ -494,20 +471,6 @@ enum SelfTest {
             check(PlaylistParse.filter(list, query: "").count == 2, "playlist search: empty query shows all")
             check(PlaylistParse.durationText(4_320_000) == "1 ч 12 мин" && PlaylistParse.durationText(2_040_000) == "34 мин",
                   "playlist: duration text")
-            let tr = URL(string: "https://soundcloud.com/ann/song")
-            check(PlaylistContext.url(track: tr, playlist: URL(string: "https://soundcloud.com/owner/sets/night-drive"))?.absoluteString
-                  == "https://soundcloud.com/ann/song?in=owner/sets/night-drive", "playlist: track opened inside the playlist")
-            check(PlaylistContext.url(track: tr, playlist: nil) == tr
-                  && PlaylistContext.url(track: tr, playlist: URL(string: "https://soundcloud.com/owner")) == tr,
-                  "playlist: no context without a /sets/ address")
-            check(PlaylistContext.url(track: URL(string: "https://soundcloud.com/ann/song?in=old/sets/a"),
-                                      playlist: URL(string: "https://soundcloud.com/owner/sets/b"))?.absoluteString
-                  == "https://soundcloud.com/ann/song?in=owner/sets/b", "playlist: an old context is replaced")
-            check(PlaylistContext.rowURL(track: tr, playlist: URL(string: "https://soundcloud.com/owner/sets/night-drive?si=1"))?.absoluteString
-                  == "https://soundcloud.com/owner/sets/night-drive#sq-row=/ann/song", "playlist: row start address")
-            check(PlaylistContext.rowURL(track: tr, playlist: URL(string: "https://soundcloud.com/owner")) == nil
-                  && PlaylistContext.rowURL(track: nil, playlist: URL(string: "https://soundcloud.com/o/sets/a")) == nil,
-                  "playlist: no row start without a playlist page")
             let chart = CatalogPlaylist(json: ["kind": "system-playlist", "urn": "soundcloud:system-playlists:trending-by-genre:x",
                                                "title": "Trending", "short_title": "Hip Hop", "tracks": [["id": 1]]])!
             let r = PlaylistRef(chart)
@@ -533,6 +496,9 @@ enum SelfTest {
         check(SidebarView.railWidth < SidebarView.openWidth, "sidebar: rail narrower than the slid-out menu")
 
         // --- A cover view given another address (the player bar on a track change) shows the new picture
+        sleepLogicCheck()
+        miniPlacementCheck()
+        MainActor.assumeIsolated { sleepTimerCheck() }
         MainActor.assumeIsolated { nativePlayerCheck() }
         streamPickCheck()
         playQueueCheck()
@@ -541,21 +507,201 @@ enum SelfTest {
         MainActor.assumeIsolated { playerReliabilityCheck() }
         MainActor.assumeIsolated { likeCheck() }
         MainActor.assumeIsolated { coverSwitchCheck() }
-        MainActor.assumeIsolated { shuffleBridgeCheck() }
-        MainActor.assumeIsolated { playlistRowCheck() }
+        MainActor.assumeIsolated { siteBridgeCheck() }
+        MainActor.assumeIsolated { siteGuardCheck() }
 
         print(failures == 0 ? "SELFTEST OK (\(checks) checks)" : "SELFTEST FAILED: \(failures) of \(checks) checks")
         return failures == 0 ? 0 : 1
     }
 
-    /// Renders made-up covers (no network): A then switched to B in the same view, and B in a fresh view.
-    /// bridge.js on a model of the site player: reads the shuffle button and switches it both ways.
-    @MainActor private static func shuffleBridgeCheck() {
-        guard let bridge = AppResources.string("bridge.js") else { check(false, "shuffle: bridge.js bundled"); return }
+    // MARK: Sleep timer
+
+    private static let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+    private static func sleepLogicCheck() {
+        typealias P = SleepLogic.Playback
+        func at(_ s: Double) -> Date { t0.addingTimeInterval(s) }
+        func play(_ id: String, _ pos: Double, of dur: Double = 200, playing: Bool = true, at s: Double) -> P {
+            P(id: id, position: pos, duration: dur, playing: playing, reportedAt: at(s))
+        }
+        func play(_ pos: Double, playing: Bool = true, at s: Double) -> P { play("a", pos, playing: playing, at: s) }
+        func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.0001 }
+
+        // the curve and the text
+        check(SleepLogic.curve(remaining: 20, over: 20) == 1 && SleepLogic.curve(remaining: 10, over: 20) == 0.25
+              && SleepLogic.curve(remaining: 0, over: 20) == 0 && SleepLogic.curve(remaining: 99, over: 20) == 1, "sleep: fade curve")
+        check([2700, 2461, 61, 60, 45, 44.2, 1, 0].map(SleepLogic.label) == ["45 м", "42 м", "2 м", "1:00", "0:45", "0:45", "0:01", "0:00"], "sleep: time left as text")
+
+        // every choice of minutes: full volume until 20 s before the end, then down to a pause at the very end
+        for m in SleepMode.minuteChoices {
+            var l = SleepLogic(); let end = Double(m) * 60
+            check(l.start(.minutes(m), now: t0, playback: play(0, at: 0)).isEmpty && l.active, "sleep \(m): starts silently")
+            check(l.step(now: at(end - 21), playback: play(5, at: end - 21)).isEmpty && l.gain == 1, "sleep \(m): full volume before the fade")
+            check(l.step(now: at(end - 10), playback: play(5, at: end - 10)) == [.gain(0.25)], "sleep \(m): half-way through the fade")
+            check(l.step(now: at(end), playback: play(5, at: end)) == [.gain(0), .pause], "sleep \(m): pauses at the end")
+            check(l.step(now: at(end + 1), playback: play(5, playing: false, at: end)).isEmpty && l.gain == 0, "sleep \(m): waits for the pause to be confirmed")
+            check(l.step(now: at(end + 2.1), playback: play(5, playing: false, at: end)) == [.gain(1), .finished] && !l.active, "sleep \(m): the volume is back, the timer is off")
+        }
+        do {    // the fade never gets louder
+            var l = SleepLogic(), prev = 1.0, ok = true
+            _ = l.start(.minutes(15), now: t0, playback: play(0, at: 0))
+            for k in stride(from: 870.0, through: 900, by: 0.25) { _ = l.step(now: at(k), playback: play(3, at: k)); if l.gain > prev { ok = false }; prev = l.gain }
+            check(ok && prev == 0, "sleep: the fade only goes down")
+        }
+        do {    // the Mac slept through the end
+            var l = SleepLogic(); _ = l.start(.minutes(15), now: t0, playback: play(0, at: 0))
+            check(l.step(now: at(9000), playback: play(5, at: 9000)) == [.gain(0), .pause], "sleep: past the end after the Mac slept: pauses at once")
+        }
+        do {    // cancel during the fade; a new choice replaces the old one
+            var l = SleepLogic(); _ = l.start(.minutes(15), now: t0, playback: play(0, at: 0))
+            _ = l.step(now: at(890), playback: play(5, at: 890))
+            check(l.cancel() == [.gain(1)] && !l.active && l.mode == nil, "sleep: cancel during the fade brings the volume back")
+            check(l.step(now: at(2000), playback: play(5, at: 2000)).isEmpty, "sleep: nothing happens after cancel")
+            _ = l.start(.minutes(15), now: t0, playback: play(0, at: 0)); _ = l.step(now: at(890), playback: play(5, at: 890))
+            check(l.start(.minutes(30), now: at(891), playback: play(5, at: 891)) == [.gain(1)] && l.remaining == 1800, "sleep: a new choice starts over at full volume")
+        }
+        do {    // the site does not pause: tried again, the sound stays off, the user is told once
+            var l = SleepLogic(); _ = l.start(.minutes(15), now: t0, playback: play(0, at: 0))
+            var log: [SleepLogic.Effect] = []
+            for k in stride(from: 900.0, through: 940, by: 0.5) { log += l.step(now: at(k), playback: play(5, at: k)) }
+            check(log.filter { $0 == .stuck }.count == 1 && log.filter { $0 == .pause }.count >= 5 && l.gain == 0 && l.active, "sleep: a failed pause is tried again in silence (\(log))")
+            _ = l.step(now: at(951), playback: play(5, playing: false, at: 951))
+            check(!l.active && l.gain == 1, "sleep: over once the pause works")
+        }
+        do {    // Play while it is finishing, and a start still on its way
+            var l = SleepLogic(); _ = l.start(.minutes(15), now: t0, playback: play(0, at: 0))
+            check(l.userPlays().isEmpty && l.active, "sleep: Play while it runs does not stop the timer")
+            _ = l.step(now: at(900), playback: play(5, at: 900))
+            check(l.userPlays() == [.gain(1)] && !l.active, "sleep: Play while it is finishing gives the sound back")
+            _ = l.start(.minutes(15), now: t0, playback: play(0, at: 0)); _ = l.step(now: at(900), playback: play(5, at: 900))
+            var s = play(5, playing: false, at: 900); s.starting = true
+            check(l.step(now: at(903), playback: s) == [.pause] && l.gain == 0, "sleep: a track still starting is paused too")
+        }
+
+        // --- until the end of the track
+        do {
+            var l = SleepLogic(); _ = l.start(.endOfTrack, now: t0, playback: play(100, at: 0))
+            check(l.remaining == 100 && l.gain == 1, "sleep/track: counts the rest of the track")
+            check(l.step(now: at(90), playback: play(190, at: 90)) == [.gain(0.25)], "sleep/track: fades towards its end")
+            _ = l.step(now: at(91), playback: play(190, at: 90))
+            check(near(l.gain, 0.2025), "sleep/track: goes on between two reports (\(l.gain))")
+            check(l.step(now: at(95), playback: play(50, at: 95)) == [.gain(1)] && l.remaining == 150, "sleep/track: a seek back brings the sound back")
+            _ = l.step(now: at(235), playback: play(190, at: 235))
+            check(near(l.gain, 0.25), "sleep/track: and it fades again over 20 s")
+            check(l.step(now: at(244.8), playback: play(199.7, at: 244.8)) == [.gain(0), .pause], "sleep/track: pauses before the next track")
+        }
+        do {    // paused: stands still
+            var l = SleepLogic(); _ = l.start(.endOfTrack, now: t0, playback: play(100, at: 0))
+            check(l.step(now: at(5000), playback: play(100, playing: false, at: 0)).isEmpty && l.remaining == 100, "sleep/track: stands still while paused")
+        }
+        do {    // the next track began by itself during the fade
+            var l = SleepLogic(); _ = l.start(.endOfTrack, now: t0, playback: play(100, at: 0))
+            _ = l.step(now: at(98), playback: play(198, at: 98))
+            check(l.step(now: at(100), playback: play("b", 0, at: 100)) == [.gain(0), .pause], "sleep/track: the next track is stopped at once")
+        }
+        do {    // the user skips, early and during the fade: the new track counts
+            var l = SleepLogic(); _ = l.start(.endOfTrack, now: t0, playback: play(100, at: 0))
+            l.userChangesTrack(now: at(1), within: 5)
+            check(l.step(now: at(2), playback: play("b", 0, of: 300, at: 2)).isEmpty && l.remaining == 300, "sleep/track: after a skip the new track counts")
+            _ = l.step(now: at(292), playback: play("b", 290, of: 300, at: 292))
+            l.userChangesTrack(now: at(292), within: 5)
+            check(l.step(now: at(293), playback: play("c", 0, of: 100, at: 293)) == [.gain(1)] && l.active, "sleep/track: a skip during the fade goes on with the new track")
+        }
+        do {    // less than 20 s left, at the start or after a seek: no sudden drop
+            var l = SleepLogic()
+            check(l.start(.endOfTrack, now: t0, playback: play(190, at: 0)).isEmpty, "sleep/track: 10 s left: starts at full volume")
+            _ = l.step(now: at(5), playback: play(195, at: 5))
+            check(near(l.gain, 0.25), "sleep/track: 10 s left: the rest is the fade (\(l.gain))")
+            var k = SleepLogic(); _ = k.start(.endOfTrack, now: t0, playback: play(100, at: 0))
+            check(k.step(now: at(1), playback: play(192, at: 1)).isEmpty && k.gain == 1, "sleep/track: a seek to the last 8 s does not cut the sound (\(k.gain))")
+        }
+        do {    // a length that is not known yet
+            var l = SleepLogic(); _ = l.start(.endOfTrack, now: t0, playback: play(100, at: 0))
+            l.userChangesTrack(now: t0, within: 5)
+            check(l.step(now: at(1), playback: play("b", 0, of: 0, at: 1)).isEmpty && l.active && l.remaining == nil, "sleep/track: waits for the length of a new track")
+        }
+    }
+
+    private static func miniPlacementCheck() {
+        let size = CGSize(width: 340, height: 118)
+        let main = CGRect(x: 0, y: 0, width: 1440, height: 875), second = CGRect(x: 1440, y: 0, width: 1920, height: 1055)
+        func o(_ x: CGFloat, _ y: CGFloat, _ screens: [CGRect]) -> CGPoint { MiniPlacement.origin(saved: CGPoint(x: x, y: y), size: size, screens: screens) }
+        let home = CGPoint(x: 1440 - 340 - 24, y: 24)
+        check(MiniPlacement.origin(saved: nil, size: size, screens: [main]) == home, "mini: first time in the bottom right corner")
+        check(o(200, 300, [main]) == CGPoint(x: 200, y: 300), "mini: comes back where it was left")
+        check(o(2000, 300, [main, second]) == CGPoint(x: 2000, y: 300), "mini: stays on the second screen")
+        check(o(2000, 300, [main]) == home, "mini: the second screen is gone: back to the first one")
+        check(o(1200, -40, [main]) == CGPoint(x: 1100, y: 0), "mini: hanging over the edge: moved fully onto the screen")
+        check(o(50, 60, []) == CGPoint(x: 50, y: 60), "mini: no screens known: the saved place")
+    }
+
+    /// The timer on the player itself: the user's volume and its saved value stay as they are. The player plays a silent
+    /// local file, so nothing is heard and nothing goes to SoundCloud.
+    @MainActor private static func sleepTimerCheck() {
+        let d = UserDefaults.standard
+        let b = NowPlayingBridge()                   // on a first launch it writes the starting volume itself
+        let savedVolume = d.object(forKey: "playerVolume") as? Double, savedMute = d.bool(forKey: "playerMuted")
+        let quiet = toneFile(seconds: 40, name: "sleep-quiet", amplitude: 0)
+        defer { try? FileManager.default.removeItem(at: quiet) }
+        b.useNative(NativePlayback(policy: RetryPolicy(delays: [0.01]), resolve: { _ in StreamSource(url: quiet) }, report: { _ in },
+                                   hasOutput: { true }))
+        var clock = Date()
+        b.sleep.now = { clock }
+        b.sleep.ticksByItself = false
+        b.setVolume(0.5, commit: false)              // not saved; the checks must not depend on this Mac's own volume
+        check(b.outputVolume == 0.5, "sleep timer: starts from a known loudness")
+        check(!b.sleep.canEndWithTrack, "sleep timer: no end of track without a track")
+        b.send(.toggle)
+        check(!b.state.playing && !b.playsInApp, "sleep timer: before the first track the keys do nothing")
+        let a = track(nil, id: 1)
+        b.play(a, in: [a])
+        pump(6) { b.state.playing && b.state.position > 0.2 }
+        let user = b.volume, loud = b.outputVolume
+        b.sleep.start(.minutes(15))
+        check(b.sleep.label == "15 м" && b.sleep.mode == .minutes(15) && b.outputVolume == loud, "sleep timer: shows 15 м, same loudness")
+        clock = clock.addingTimeInterval(890); b.sleep.tick()
+        check(abs(b.outputVolume - loud * 0.25) < 0.0001 && b.volume == user, "sleep timer: the sound fades, the user's volume stays (\(b.outputVolume))")
+        check(b.sleep.label == "0:10", "sleep timer: counts seconds at the end (\(b.sleep.label ?? "nil"))")
+        clock = clock.addingTimeInterval(10); b.sleep.tick()
+        check(!b.state.playing && b.outputVolume == 0, "sleep timer: paused, silent until confirmed")
+        clock = clock.addingTimeInterval(3); b.sleep.tick()
+        check(b.outputVolume == loud && b.sleep.label == nil && b.sleep.mode == nil, "sleep timer: over, the loudness is back")
+        // Play right after the end
+        b.send(.play); pump(2) { b.state.playing }
+        b.sleep.start(.minutes(15)); clock = clock.addingTimeInterval(900); b.sleep.tick()
+        b.send(.toggle)
+        check(b.state.playing && b.outputVolume == loud && b.sleep.mode == nil, "sleep timer: Play right after the end plays at the user's volume")
+        b.send(.pause)
+        check(d.object(forKey: "playerVolume") as? Double == savedVolume && d.bool(forKey: "playerMuted") == savedMute, "sleep timer: the saved volume is not touched")
+        // the site's own player reports that it plays: hidden site, nothing is handed over and the app's player is not touched
+        b.siteReported(["playing": true, "url": "https://soundcloud.com/x/other", "title": "Other"])
+        check(!b.state.playing && b.state.title == "t1", "site: a report of the site never reaches the player bar")
+        // the smooth transition: none while the timer waits for the end of the track (it pauses before the next one starts)
+        b.crossfadeSetting = { 5 }
+        check(b.crossfadeSeconds == 5, "crossfade: the setting reaches the player")
+        b.sleep.start(.minutes(15))
+        check(b.crossfadeSeconds == 5, "crossfade: on with a sleep timer of minutes")
+        b.sleep.start(.endOfTrack)
+        check(b.sleep.mode == .endOfTrack && b.crossfadeSeconds == 0, "crossfade: off while the sleep timer waits for the end of the track")
+        b.sleep.cancel()
+        check(b.crossfadeSeconds == 5, "crossfade: back on when the timer is cancelled")
+        b.crossfadeSetting = { 0 }
+        check(b.crossfadeSeconds == 0, "crossfade: off in the settings")
+    }
+
+    /// bridge.js on a model of the site's player: it reads the state and can only pause; nothing can start the site.
+    @MainActor private static func siteBridgeCheck() {
+        guard let bridge = AppResources.string("bridge.js") else { check(false, "site bridge: bridge.js bundled"); return }
+        for word in ["playUrl", "seekTo", "toggleLike", "setShuffle", "playClick", "actionClick", "runPlay"] {
+            check(!bridge.contains(word), "site bridge: nothing left of \(word)")
+        }
+        check(bridge.contains("MutationObserver") && bridge.contains("resend:"), "site bridge: reports at once on player changes, can resend")
         let html = """
-        <html><body><div class="playControls"><div class="playControls__play"></div>
-        <button class="shuffleControl sc-button m-shuffling" title="Shuffle"
-          onclick="this.classList.toggle('m-shuffling')"></button></div></body></html>
+        <html><body><div class="playControls">
+        <div class="playbackSoundBadge"><a class="playbackSoundBadge__titleLink" href="/ann/song" title="Song"></a></div>
+        <button class="playControls__play" onclick="this.classList.toggle('playing'); window.__clicks++"></button>
+        <button class="playControls__next" onclick="window.__next++"></button></div>
+        <script>window.__clicks = 0; window.__next = 0;</script></body></html>
         """
         let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
         wv.loadHTMLString(html, baseURL: URL(string: "https://soundcloud.com/"))
@@ -568,68 +714,73 @@ enum SelfTest {
         }
         let end = Date().addingTimeInterval(5)
         while wv.isLoading && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        _ = js("sessionStorage.setItem('__sqPlayPending', '{\"t\":\"https://soundcloud.com/a/b\",\"at\":' + Date.now() + '}'); 0")
         _ = js(bridge)
-        func state() -> (on: Bool, can: Bool) {
+        check(js("sessionStorage.getItem('__sqPlayPending') === null") as? Bool == true, "site bridge: an old start request is dropped")
+        check(js("['playUrl','seekTo','toggleLike','setShuffle'].every(function (k) { return !(k in window.__cumulus) })") as? Bool == true,
+              "site bridge: no way to start, seek, like or shuffle on the site")
+        func playing() -> Bool? {
             guard let t = js("window.__cumulus.debug()") as? String, let d = t.data(using: .utf8),
-                  let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return (false, false) }
-            return ((o["shuffle"] as? Bool) ?? false, (o["canShuffle"] as? Bool) ?? false)
+                  let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+            return o["playing"] as? Bool
         }
-        let first = state()
-        check(first.can && first.on, "shuffle: the site's shuffle (on) is read")
-        check(js("window.__cumulus.setShuffle(false)") as? String == "ok", "shuffle: switch off accepted")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
-        check(!state().on, "shuffle: switched off")
-        _ = js("window.__cumulus.setShuffle(false)")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
-        check(!state().on, "shuffle: asking for the same state does not toggle it")
-        _ = js("window.__cumulus.setShuffle(true)")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
-        check(state().on, "shuffle: switched on again")
+        for c in ["play", "toggle", "next", "previous"] { _ = js("window.__cumulus.command('\(c)'); 0") }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        check(playing() == false && js("window.__clicks + window.__next") as? Int == 0, "site bridge: play, toggle, next, previous do nothing")
+        _ = js("window.__cumulus.command('pause'); 0")
+        check(js("window.__clicks") as? Int == 0, "site bridge: pause does nothing to a site that is not playing")
+        _ = js("document.querySelector('.playControls__play').classList.add('playing'); 0")
+        check(playing() == true, "site bridge: the site playing is seen")
+        _ = js("window.__cumulus.command('pause'); 0")
+        check(playing() == false, "site bridge: pause stops the site")
     }
 
-    /// bridge.js on a model of a playlist page (rows load 15 at a time on scrolling, a row's Play button
-    /// shows only while hovered): "#sq-row=" finds the 25th track and presses its own Play button.
-    @MainActor private static func playlistRowCheck() {
-        guard let bridge = AppResources.string("bridge.js") else { check(false, "row: bridge.js bundled"); return }
-        let html = """
-        <html><head><style>.trackItem__play{display:none}.trackItem.hover .trackItem__play{display:block}
-        .trackList__item{height:48px}</style></head><body><h1>Set</h1><div class="playControls"></div>
-        <div class="trackList"></div><script>
-        window.__clicked = '';
-        var list = document.querySelector('.trackList'), n = 0;
-        function more() { for (var k = 0; k < 15 && n < 49; k++) { n++;
-          var li = document.createElement('div'); li.className = 'trackList__item';
-          li.innerHTML = '<div class="trackItem"><div class="trackItem__play"><a class="sc-button-play playButton" title="Play" ' +
-            'style="display:inline-block;width:24px;height:24px" onclick="window.__clicked=\\'t' + n + '\\'"></a></div>' +
-            '<a class="trackItem__trackTitle" href="/a/t' + n + '?in=owner/sets/x">T</a></div>';
-          li.firstChild.addEventListener('mouseover', function () { this.classList.add('hover'); });
-          list.appendChild(li); } }
-        more();
-        window.addEventListener('scroll', function () {
-          if (innerHeight + scrollY >= document.body.scrollHeight - 10) setTimeout(more, 100); });
-        </script></body></html>
-        """
-        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 500))
-        wv.loadHTMLString(html, baseURL: URL(string: "https://soundcloud.com/owner/sets/x"))
-        func js(_ code: String) -> Any? {
-            var out: Any?, done = false
-            wv.evaluateJavaScript(code) { r, _ in out = r; done = true }
-            let end = Date().addingTimeInterval(3)
-            while !done && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
-            return out
-        }
-        let end = Date().addingTimeInterval(5)
-        while wv.isLoading && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
-        _ = js(bridge)
-        check(js("document.querySelectorAll('.trackList__item').length") as? Int == 15, "row: the model starts with 15 rows")
-        _ = js("window.__cumulus.playUrl('https://soundcloud.com/owner/sets/x#sq-row=/a/t25')")
-        let stop = Date().addingTimeInterval(6)
-        while (js("window.__clicked") as? String ?? "").isEmpty && Date() < stop {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        }
-        let clicked = js("window.__clicked") as? String ?? ""
-        check(clicked == "t25", "row: the 25th track's own Play button is pressed after loading more rows (\(clicked))")
-        _ = js("try { sessionStorage.clear() } catch (e) {}")
+    /// Which reports of the site are paused, handed to the app's player, or let the app's player go on.
+    private static func siteGuardCheck() {
+        let u = URL(string: "https://soundcloud.com/ann/song")!, other = URL(string: "https://soundcloud.com/bob/tune")!
+        typealias A = SiteGuard.Action
+        check(SiteGuard.decide(sitePlaying: false, siteTrack: u, appTrack: nil, appPlaying: false, siteVisible: true) == A(),
+              "site guard: a silent site is left alone")
+        check(SiteGuard.decide(sitePlaying: true, siteTrack: u, appTrack: nil, appPlaying: false, siteVisible: false) == A(pauseSite: true),
+              "site guard: hidden site playing: paused, nothing handed over")
+        check(SiteGuard.decide(sitePlaying: true, siteTrack: u, appTrack: other, appPlaying: true, siteVisible: true) == A(pauseSite: true, handOver: u),
+              "site guard: Play on a site page: paused, the track goes to the app")
+        check(SiteGuard.decide(sitePlaying: true, siteTrack: URL(string: "https://SoundCloud.com/ann/song/")!, appTrack: u, appPlaying: false, siteVisible: true)
+              == A(pauseSite: true, resumeApp: true), "site guard: the app's own track: paused, the app's player goes on")
+        check(SiteGuard.decide(sitePlaying: true, siteTrack: u, appTrack: u, appPlaying: true, siteVisible: true) == A(pauseSite: true),
+              "site guard: the same track already playing in the app: only the pause")
+        check(SiteGuard.decide(sitePlaying: true, siteTrack: URL(string: "https://evil.example/ann/song")!, appTrack: nil, appPlaying: false, siteVisible: true)
+              == A(pauseSite: true), "site guard: an address outside soundcloud.com is never played")
+        check(SiteGuard.decide(sitePlaying: true, siteTrack: nil, appTrack: nil, appPlaying: false, siteVisible: true) == A(pauseSite: true),
+              "site guard: no track address: only the pause")
+
+        // links: what /resolve answered, and addresses pasted into the search field
+        let tr = LinkTarget.parse(["kind": "track", "id": 5, "title": "Song"])
+        if case .track(let t) = tr { check(t.id == 5, "link: a track") } else { check(false, "link: a track (\(tr))") }
+        let pl = LinkTarget.parse(["kind": "playlist", "id": 7, "title": "Set", "is_album": true, "track_count": 120])
+        if case .playlist(let r) = pl { check(r.id == "7" && !r.isSystem && r.kind == .album, "link: an album") } else { check(false, "link: an album (\(pl))") }
+        let mix = LinkTarget.parse(["kind": "system-playlist", "urn": "soundcloud:system-playlists:x", "title": "Mix"])
+        if case .playlist(let r) = mix { check(r.isSystem && r.kind == .mix, "link: a mix") } else { check(false, "link: a mix (\(mix))") }
+        check(LinkTarget.parse(["kind": "user", "id": 3]) == .none && LinkTarget.parse(nil) == .none && LinkTarget.parse("x") == .none,
+              "link: a profile or anything else is nothing to play")
+        check(LinkTarget.link(in: " https://soundcloud.com/ann/song ")?.path == "/ann/song"
+              && LinkTarget.link(in: "soundcloud.com/ann/sets/x")?.path == "/ann/sets/x"
+              && LinkTarget.link(in: "https://m.soundcloud.com/ann/song") != nil, "link: soundcloud.com addresses are recognised")
+        check(["deep house", "https://soundcloud.com/", "https://evil.example/soundcloud.com/a", "https://soundcloud.com.evil.example/a",
+               "ftp://soundcloud.com/a", "soundcloud"].allSatisfy { LinkTarget.link(in: $0) == nil }, "link: other text is searched, not played")
+
+        // why a track could not be played, in words
+        struct Boom: Error {}
+        check(PlayFailure.reason(SCApi.ApiError.http("http_404")) == "трек удалён или недоступен"
+              && PlayFailure.reason(SCApi.ApiError.http("http_403")) == "доступ к треку закрыт"
+              && PlayFailure.reason(SCApi.ApiError.http("http_451")) == "доступ к треку закрыт", "failure: deleted and blocked tracks")
+        check(PlayFailure.reason(StreamError.noPlayableFormat) == "нет подходящего формата звука"
+              && PlayFailure.reason(SCApi.ApiError.timedOut) == "SoundCloud не ответил"
+              && PlayFailure.reason(SCApi.ApiError.http("http_500")) == "SoundCloud ответил ошибкой (http_500)"
+              && PlayFailure.reason(Boom()) == "ошибка сети", "failure: format, no answer, server error, network")
+        check(PlayFailure.isExpiredAddress(SCApi.ApiError.http("http_403")) && PlayFailure.isExpiredAddress(SCApi.ApiError.http("http_404"))
+              && !PlayFailure.isExpiredAddress(SCApi.ApiError.http("http_451")) && !PlayFailure.isExpiredAddress(Boom()),
+              "failure: 403 and 404 may be an expired address")
     }
 
     // MARK: Reliability of the own player (step N4)
@@ -641,7 +792,7 @@ enum SelfTest {
         defer { try? FileManager.default.removeItem(at: long) }
 
         // errors that retrying cannot fix fail at once; others still use the whole ladder
-        for (label, err, expected) in [("preview only", StreamError.previewOnly as Error, 1), ("no media", StreamError.noMedia, 1),
+        for (label, err, expected) in [("no media", StreamError.noMedia as Error, 1),
                                        ("no playable format", StreamError.noPlayableFormat, 1), ("bad address", StreamError.badAddress, 4),
                                        ("http 404", SCApi.ApiError.http("http_404"), 1), ("http 403", SCApi.ApiError.http("http_403"), 1),
                                        ("http 500", SCApi.ApiError.http("http_500"), 4), ("network", Boom(), 4)] {
@@ -711,6 +862,165 @@ enum SelfTest {
             check(failed && calls == 4, "reliability: the fourth gives up (\(pl.status))")
             pl.stop()
         }
+        // an expired address: a track that already played gets 403/404 for its address: a fresh one, from the same place
+        for code in ["http_403", "http_404"] {
+            var calls = 0
+            let pl = NativePlayer(policy: fast); pl.setVolume(0)
+            pl.load { calls += 1; if calls == 2 { throw SCApi.ApiError.http(code) }; return long }
+            pump(6) { pl.status == .playing && pl.position > 0.5 }
+            let before = pl.position
+            pl.recoverFromStall()
+            pump(6) { calls == 3 && pl.status == .playing }
+            check(calls == 3 && pl.status == .playing && pl.position >= before - 0.3,
+                  "reliability: \(code) after the track played is an expired address: asked again, goes on (calls \(calls), \(pl.status), \(pl.position) vs \(before))")
+            // the next track of the same player has not played yet: 403/404 there is final at once
+            var next = 0
+            pl.load { next += 1; throw SCApi.ApiError.http(code) }
+            pump(3) { if case .failed = pl.status { return true }; return false }
+            var failed = false
+            if case .failed = pl.status { failed = true }
+            check(failed && next == 1, "reliability: \(code) for a track that never played fails at once (asked \(next))")
+            pl.stop()
+        }
+        // the system pauses the player (an output device change): it plays on; the user's own pause stays a pause
+        do {
+            let pl = NativePlayer(policy: fast); pl.setVolume(0)
+            pl.load { long }
+            pump(6) { pl.status == .playing && pl.position > 0.3 }
+            pl.pauseBehindTheBack()
+            let at = pl.position
+            pump(1.5) { pl.position > at + 0.5 }
+            check(pl.status == .playing && pl.position > at + 0.5, "reliability: paused behind the app's back: plays on (\(pl.position) vs \(at))")
+            pl.outputDeviceChanged()
+            pump(0.6) { false }
+            check(pl.status == .playing, "reliability: an output device change while playing keeps playing (\(pl.status))")
+            pl.pause()
+            let held = pl.position
+            pump(0.8) { false }
+            check(pl.status == .paused && abs(pl.position - held) < 0.1, "reliability: the user's pause is not undone")
+            pl.stop()
+        }
+    }
+
+    // MARK: Hard tracks (0.8.0): skip, at most 5 in a row, Go+ preview, no output device
+
+    @MainActor private static func skipCheck() {
+        struct Boom: Error {}
+        let fast = RetryPolicy(delays: [0.01, 0.01, 0.01])
+        let short = toneFile(seconds: 1.2, name: "sk-short"), long = toneFile(seconds: 4.0, name: "sk-long")
+        defer { try? FileManager.default.removeItem(at: short); try? FileManager.default.removeItem(at: long) }
+        let list = (1...8).map { track(nil, id: $0) }
+
+        // a deleted track in the middle: a message with the reason, and the next one plays
+        do {
+            var reported: [Int] = [], notices: [String] = []
+            let pb = NativePlayback(policy: fast, resolve: { t in
+                if t.id == 2 { throw SCApi.ApiError.http("http_404") }
+                return StreamSource(url: short)
+            }, report: { reported.append($0.id) }, hasOutput: { true })
+            pb.setVolume(0)
+            pb.onNotice = { notices.append($0) }
+            pb.start(list[0], in: Array(list[0..<3]), shuffle: false)
+            pump(10) { reported == [1, 3] }
+            check(reported == [1, 3], "skip: the deleted track is skipped, the next one plays (\(reported))")
+            check(notices == ["Не удалось сыграть «t2»: трек удалён или недоступен. Включаю следующий."], "skip: one message with the reason (\(notices))")
+            pb.deactivate()
+        }
+        // nothing plays (no internet): 5 tracks in a row, then it stops with a message; Play tries again
+        do {
+            var asked: [Int] = [], notices: [String] = []
+            let pb = NativePlayback(policy: fast, resolve: { t in asked.append(t.id); throw Boom() }, report: { _ in }, hasOutput: { true })
+            pb.setVolume(0)
+            pb.onNotice = { notices.append($0) }
+            pb.start(list[0], in: list, shuffle: false)
+            pump(10) { pb.stopped }
+            pump(0.5) { false }
+            check(pb.stopped && Set(asked) == Set(1...5) && pb.state.title == "t5" && !pb.state.playing,
+                  "skip: stops after 5 tracks in a row (\(Set(asked).sorted()), \(pb.state.title))")
+            check(notices.last == "Подряд не удалось сыграть 5 треков. Проверьте интернет и нажмите «Играть»."
+                  && notices.filter { $0.hasSuffix("Включаю следующий.") }.count == 4, "skip: four skip messages, then the stop (\(notices))")
+            let before = asked.count
+            pb.play()
+            pump(3) { asked.count > before }
+            check(asked.count > before && asked[before] == 5, "skip: Play after the stop tries the same track again (\(asked))")
+            pb.deactivate()
+        }
+        // a track that plays resets the count: 1, 2 fail, 3 plays, then 4..8 fail: it stops on 8, not on 6
+        do {
+            var reported: [Int] = []
+            let pb = NativePlayback(policy: fast, resolve: { t in
+                if t.id == 3 { return StreamSource(url: short) }
+                throw Boom()
+            }, report: { reported.append($0.id) }, hasOutput: { true })
+            pb.setVolume(0)
+            pb.start(list[0], in: list, shuffle: false)
+            pump(14) { pb.stopped }
+            check(reported == [3] && pb.stopped && pb.state.title == "t8", "skip: a track that plays starts the count again (\(pb.state.title), \(reported))")
+            pb.deactivate()
+        }
+        // the last track of the list fails: only the message, nothing after it
+        do {
+            var notices: [String] = []
+            let pb = NativePlayback(policy: fast, resolve: { _ in throw SCApi.ApiError.http("http_403") }, report: { _ in }, hasOutput: { true })
+            pb.setVolume(0)
+            pb.onNotice = { notices.append($0) }
+            pb.start(list[0], in: [list[0]], shuffle: false)
+            pump(5) { pb.stopped }
+            check(pb.stopped && pb.active && notices == ["Не удалось сыграть «t1»: доступ к треку закрыт."], "skip: the last track: only the message (\(notices))")
+            pb.deactivate()
+        }
+        // a player paused meanwhile (the sleep timer) loads the next track paused: nothing starts by itself
+        do {
+            var reported: [Int] = []
+            let pb = NativePlayback(policy: fast, resolve: { t in
+                if t.id == 1 { try? await Task.sleep(nanoseconds: 300_000_000); throw Boom() }
+                return StreamSource(url: long)
+            }, report: { reported.append($0.id) }, hasOutput: { true })
+            pb.setVolume(0)
+            pb.start(list[0], in: Array(list[0..<2]), shuffle: false)
+            pb.pause()
+            pump(4) { pb.state.title == "t2" }
+            pump(1.5) { false }
+            check(pb.state.title == "t2" && !pb.state.playing && reported.isEmpty, "skip: paused before: the next track waits paused (\(pb.state.playing), \(reported))")
+            pb.play()
+            pump(3) { reported == [2] }
+            check(reported == [2] && pb.state.playing, "skip: and plays on Play")
+            pb.deactivate()
+        }
+        // Go+ without the subscription: the 30-second preview plays, its own length is shown, one message per track
+        do {
+            var notices: [String] = [], calls = 0
+            let gp = Track(json: ["id": 40, "title": "gp", "duration": 200_000])!
+            let pb = NativePlayback(policy: fast, resolve: { _ in calls += 1; return StreamSource(url: long, preview: true) }, report: { _ in }, hasOutput: { true })
+            pb.setVolume(0)
+            pb.onNotice = { notices.append($0) }
+            pb.start(gp, in: [gp], shuffle: false)
+            check(pb.state.duration == 200, "preview: the track's full length until the stream is open")
+            pump(6) { pb.state.playing && pb.state.position > 0.3 }
+            check(abs(pb.state.duration - 4.0) < 0.2, "preview: the preview's own length is shown (\(pb.state.duration))")
+            pb.reloadForTests()
+            pump(6) { calls == 2 && pb.state.playing }
+            pump(0.3) { false }
+            check(calls == 2 && notices == ["Трек Go+: играет 30-секундный отрывок."], "preview: one message, not again when the stream is reloaded (\(calls), \(notices))")
+            pb.deactivate()
+        }
+        // no sound output: stop with a message, no skipping, nothing asked; with a device back, Play plays
+        do {
+            var asked = 0, notices: [String] = [], device = false
+            let pb = NativePlayback(policy: fast, resolve: { _ in asked += 1; return StreamSource(url: long) }, report: { _ in }, hasOutput: { device })
+            pb.setVolume(0)
+            pb.onNotice = { notices.append($0) }
+            pb.start(list[0], in: Array(list[0..<3]), shuffle: false)
+            pump(0.5) { false }
+            check(asked == 0 && pb.stopped && pb.skips == 0 && pb.state.title == "t1" && !pb.state.playing
+                  && notices == ["Нет устройства вывода звука. Подключите наушники или колонки и нажмите «Играть»."],
+                  "no output: stops with a message, no skipping (\(notices))")
+            device = true
+            pb.play()
+            pump(6) { pb.state.playing && pb.state.position > 0.2 }
+            check(asked == 1 && pb.state.playing && pb.state.title == "t1", "no output: Play with a device plays the same track")
+            pb.deactivate()
+        }
     }
 
     // MARK: Likes in the own player (step N3)
@@ -765,7 +1075,7 @@ enum SelfTest {
                                           while !gate { try? await Task.sleep(nanoseconds: 20_000_000) }
                                           if fail { throw Boom() }
                                       })
-            let pb = NativePlayback(policy: RetryPolicy(delays: [0.01, 0.01, 0.01]), resolve: { _ in short }, report: { _ in }, likes: backend)
+            let pb = NativePlayback(policy: RetryPolicy(delays: [0.01, 0.01, 0.01]), resolve: { _ in StreamSource(url: short) }, report: { _ in }, likes: backend)
             pb.setVolume(0)
             pb.onNotice = { notices.append($0) }
             pb.start(a, in: [a, b], shuffle: false)
@@ -800,22 +1110,12 @@ enum SelfTest {
         do {
             let short = toneFile(seconds: 0.5, name: "lk-none")
             defer { try? FileManager.default.removeItem(at: short) }
-            let pb = NativePlayback(resolve: { _ in short }, report: { _ in })
+            let pb = NativePlayback(resolve: { _ in StreamSource(url: short) }, report: { _ in })
             pb.setVolume(0)
             pb.start(a, in: [a], shuffle: false)
             pb.toggleLike()
             check(!pb.state.canLike && !pb.state.liked, "like: no backend, no heart")
             pb.deactivate()
-        }
-        // a like made through the API while the site plays: its state is overridden for that track only
-        do {
-            let u1 = URL(string: "https://soundcloud.com/a/b")!, u2 = URL(string: "https://soundcloud.com/a/c")!
-            var s = TrackState(); s.trackURL = u1; s.liked = false
-            check(LikeOverride(url: u1, liked: true).apply(to: &s) && s.liked, "like override: applies to its own track")
-            var other = TrackState(); other.trackURL = u2; other.liked = false
-            check(!LikeOverride(url: u1, liked: true).apply(to: &other) && !other.liked, "like override: ends when the track changes")
-            var none = TrackState(); none.liked = true
-            check(!LikeOverride(url: u1, liked: false).apply(to: &none) && none.liked, "like override: no track address, no override")
         }
         // the library follows a like made in the player
         do {
@@ -949,7 +1249,7 @@ enum SelfTest {
             let short = toneFile(seconds: 1.0, name: "pl-short")
             defer { try? FileManager.default.removeItem(at: short) }
             var reported: [Int] = []
-            let pb = NativePlayback(policy: RetryPolicy(delays: [0.01, 0.01, 0.01]), resolve: { _ in short }, report: { reported.append($0.id) })
+            let pb = NativePlayback(policy: RetryPolicy(delays: [0.01, 0.01, 0.01]), resolve: { _ in StreamSource(url: short) }, report: { reported.append($0.id) })
             pb.setVolume(0)
             pb.append([track(nil, id: 9)])                                  // nothing is playing: ignored
             check(pb.queue.isEmpty, "playlist: append while idle is ignored")
@@ -979,22 +1279,22 @@ enum SelfTest {
 
         // two short tracks: A plays and is reported, B follows by itself and is reported, then it stops at the end
         do {
-            var reported: [Int] = [], titles: [String] = [], fellBack: [Int] = []
-            let pb = NativePlayback(policy: fast, resolve: { _ in short }, report: { reported.append($0.id) })
+            var reported: [Int] = [], titles: [String] = [], notices: [String] = []
+            let pb = NativePlayback(policy: fast, resolve: { _ in StreamSource(url: short) }, report: { reported.append($0.id) })
             pb.setVolume(0)
             pb.onState = { s in if titles.last != s.title { titles.append(s.title) } }
-            pb.onFallback = { fellBack.append($0.id) }
+            pb.onNotice = { notices.append($0) }
             pb.start(a, in: [a, b], shuffle: false)
             check(pb.active && pb.state.title == "t1" && pb.state.canShuffle && !pb.state.canLike, "playback: shows track 1 at once")
             pump(12) { !pb.state.playing && titles.contains("t2") && reported.count == 2 }
             check(titles == ["t1", "t2"] && reported == [1, 2], "playback: B follows A, each reported once (\(titles), \(reported))")
-            check(!pb.state.playing && pb.active && pb.state.title == "t2" && fellBack.isEmpty, "playback: stops on the last track (\(pb.state.playing))")
+            check(!pb.state.playing && pb.active && pb.state.title == "t2" && notices.isEmpty, "playback: stops on the last track (\(pb.state.playing))")
             pb.deactivate()
         }
         // the end of the queue goes on with "more": new tracks play, ones already in the queue are dropped
         do {
             var reported: [Int] = [], asked: [Int] = []
-            let pb = NativePlayback(policy: fast, resolve: { _ in short }, report: { reported.append($0.id) },
+            let pb = NativePlayback(policy: fast, resolve: { _ in StreamSource(url: short) }, report: { reported.append($0.id) },
                                     more: { last in asked.append(last.id); return [b, c] })
             pb.setVolume(0)
             pb.start(a, in: [a, b], shuffle: false)
@@ -1008,14 +1308,14 @@ enum SelfTest {
         }
         // nothing new (empty answer): stops as before, asks once
         do {
-            var asked = 0, fellBack: [Int] = []
-            let pb = NativePlayback(policy: fast, resolve: { _ in short }, report: { _ in }, more: { _ in asked += 1; return [] })
+            var asked = 0, notices: [String] = []
+            let pb = NativePlayback(policy: fast, resolve: { _ in StreamSource(url: short) }, report: { _ in }, more: { _ in asked += 1; return [] })
             pb.setVolume(0)
-            pb.onFallback = { fellBack.append($0.id) }
+            pb.onNotice = { notices.append($0) }
             pb.start(a, in: [a], shuffle: false)
             pump(8) { asked >= 1 && !pb.state.playing && pb.state.position > 1 }
             pump(1) { false }
-            check(asked == 1 && pb.active && pb.state.title == "t1" && !pb.state.playing && fellBack.isEmpty, "playback: empty answer stops on the last track (asked \(asked))")
+            check(asked == 1 && pb.active && pb.state.title == "t1" && !pb.state.playing && notices.isEmpty, "playback: empty answer stops on the last track (asked \(asked))")
             pb.next()                                                  // Next at the end asks again; still nothing
             pump(1) { false }
             check(asked == 2 && !pb.state.skipping && pb.state.title == "t1", "playback: Next at the end asks again and shows no spinner after an empty answer (\(asked))")
@@ -1024,7 +1324,7 @@ enum SelfTest {
         // Next at the end of the queue brings the related tracks; a new list started while the answer is awaited wins
         do {
             var asked = 0
-            let pb = NativePlayback(policy: fast, resolve: { _ in long }, report: { _ in },
+            let pb = NativePlayback(policy: fast, resolve: { _ in StreamSource(url: long) }, report: { _ in },
                                     more: { _ in asked += 1; try? await Task.sleep(nanoseconds: 400_000_000); return [c] })
             pb.setVolume(0)
             pb.start(a, in: [a], shuffle: false)
@@ -1041,7 +1341,7 @@ enum SelfTest {
         }
         // seek while waiting for the answer also cancels it
         do {
-            let pb = NativePlayback(policy: fast, resolve: { _ in long }, report: { _ in },
+            let pb = NativePlayback(policy: fast, resolve: { _ in StreamSource(url: long) }, report: { _ in },
                                     more: { _ in try? await Task.sleep(nanoseconds: 300_000_000); return [c] })
             pb.setVolume(0)
             pb.start(a, in: [a], shuffle: false)
@@ -1055,7 +1355,7 @@ enum SelfTest {
         // next / previous / pause / seek / shuffle on a long track
         do {
             var reported: [Int] = []
-            let pb = NativePlayback(policy: fast, resolve: { _ in long }, report: { reported.append($0.id) })
+            let pb = NativePlayback(policy: fast, resolve: { _ in StreamSource(url: long) }, report: { reported.append($0.id) })
             pb.setVolume(0)
             pb.start(a, in: [a, b, c], shuffle: false)
             pump(6) { pb.state.playing && pb.state.duration > 3 && reported == [1] }
@@ -1078,16 +1378,213 @@ enum SelfTest {
             pb.deactivate()
             check(!pb.active && !pb.state.hasTrack, "playback: deactivate hands the bar back")
         }
-        // a track the app cannot play goes to the site; one that is not in the list is added to it
+        // a track that is not in the list is added to it
         do {
-            var fellBack: [Int] = []
-            let pb = NativePlayback(policy: fast, resolve: { _ in throw Boom() }, report: { _ in })
+            let pb = NativePlayback(policy: fast, resolve: { _ in StreamSource(url: long) }, report: { _ in })
             pb.setVolume(0)
-            pb.onFallback = { fellBack.append($0.id) }
             pb.start(b, in: [a], shuffle: false)
             check(pb.queue.tracks.map(\.id) == [2, 1] && pb.state.title == "t2", "playback: the pressed track joins the list")
-            pump(5) { !fellBack.isEmpty }
-            check(fellBack == [2] && !pb.active, "playback: failure hands the track to the site (\(fellBack))")
+            pb.deactivate()
+        }
+        skipCheck()
+        crossfadeLogicCheck()
+        crossfadeCheck()
+    }
+
+    // MARK: Crossfade (smooth transition between tracks)
+
+    private static func crossfadeLogicCheck() {
+        // the setting: off by default, 1...12 seconds
+        let stored: [(Any?, Int)] = [(nil, 0), (0, 0), (0.4, 0), (1, 1), (5, 5), (12, 12), (40, 12), (7.6, 8), ("x", 0), (Double.nan, 0), (-3, 0)]
+        for (v, want) in stored { check(Crossfade.stored(v) == want, "crossfade: stored \(String(describing: v)) reads as \(want) (\(Crossfade.stored(v)))") }
+        check(Crossfade.clamp(-1) == 0 && Crossfade.clamp(0) == 0 && Crossfade.clamp(1) == 1 && Crossfade.clamp(13) == 12, "crossfade: written as 0 or 1...12")
+        check(Crossfade.defaultSeconds == 5 && Crossfade.minSeconds == 1 && Crossfade.maxSeconds == 12, "crossfade: 1-12 s, the switch turns on 5 s (as on Windows)")
+        check(Crossfade.effective(setting: 5, sleepMode: nil) == 5 && Crossfade.effective(setting: 5, sleepMode: .minutes(30)) == 5
+              && Crossfade.effective(setting: 5, sleepMode: .endOfTrack) == 0 && Crossfade.effective(setting: 30, sleepMode: nil) == 12,
+              "crossfade: none while the sleep timer waits for the end of the track")
+        // whether a track can end with a transition at all
+        check(!Crossfade.fits(seconds: 0, duration: 200, hasNext: true), "crossfade: off")
+        check(!Crossfade.fits(seconds: 5, duration: 200, hasNext: false), "crossfade: not after the last track of the queue")
+        check(!Crossfade.fits(seconds: 5, duration: 9.9, hasNext: true) && Crossfade.fits(seconds: 5, duration: 10, hasNext: true),
+              "crossfade: not for a track shorter than twice the transition")
+        check(!Crossfade.fits(seconds: 5, duration: 0, hasNext: true), "crossfade: not while the length is unknown")
+        // when the next track is opened
+        check(!Crossfade.shouldPrepare(seconds: 5, duration: 200, position: 150, hasNext: true, blocked: false), "crossfade: too early to open the next track")
+        check(Crossfade.shouldPrepare(seconds: 5, duration: 200, position: 176, hasNext: true, blocked: false), "crossfade: the next track is opened 25 s before the end")
+        check(!Crossfade.shouldPrepare(seconds: 5, duration: 200, position: 176, hasNext: true, blocked: true)
+              && !Crossfade.shouldPrepare(seconds: 5, duration: 200, position: 176, hasNext: false, blocked: false),
+              "crossfade: nothing opened after a seek into the end or for the last track")
+        // when the transition starts
+        func start(_ pos: Double, d: Double = 200, s: Double = 5, next: Bool = true, ready: Bool = true, playing: Bool = true, blocked: Bool = false) -> Bool {
+            Crossfade.shouldStart(seconds: s, duration: d, position: pos, hasNext: next, nextReady: ready, playing: playing, blocked: blocked)
+        }
+        check(start(195) && start(195.5) && start(199.6), "crossfade: starts in the last 5 s")
+        check(!start(194.5), "crossfade: not before the last 5 s")
+        check(!start(199.8), "crossfade: too close to the end: the track just ends")
+        check(!start(196, ready: false), "crossfade: not without the next track's address")
+        check(!start(196, playing: false), "crossfade: not while paused")
+        check(!start(196, blocked: true), "crossfade: not after the user sought into the end")
+        check(!start(196, s: 0), "crossfade: not when off")
+        check(!start(196, next: false), "crossfade: not after the last track")
+        check(!start(6, d: 9), "crossfade: not for a short track")
+        check(Crossfade.seekBlocks(seconds: 5, duration: 200, to: 194.5) && !Crossfade.seekBlocks(seconds: 5, duration: 200, to: 193)
+              && !Crossfade.seekBlocks(seconds: 0, duration: 200, to: 199), "crossfade: a seek into the last seconds blocks it, one before does not")
+        // the curve: equal power, from (1, 0) to (0, 1)
+        let a = Crossfade.gains(elapsed: 0, seconds: 5, outLength: 5), z = Crossfade.gains(elapsed: 5, seconds: 5, outLength: 5)
+        check(a.out == 1 && a.in == 0 && abs(z.out) < 1e-9 && abs(z.in - 1) < 1e-9, "crossfade: the old one from full to silent, the new one the other way")
+        var lastIn = -1.0, lastOut = 2.0, power = true, monotonic = true
+        for k in 0...20 {
+            let g = Crossfade.gains(elapsed: Double(k) * 0.25, seconds: 5, outLength: 5)
+            if abs(g.out * g.out + g.in * g.in - 1) > 1e-9 { power = false }
+            if g.in < lastIn || g.out > lastOut { monotonic = false }
+            lastIn = g.in; lastOut = g.out
+        }
+        check(power, "crossfade: equal power (no dip in the middle)")
+        check(monotonic, "crossfade: the new one only rises, the old one only falls")
+        let mid = Crossfade.gains(elapsed: 2.5, seconds: 5, outLength: 5)
+        check(abs(mid.in - sin(Double.pi / 4)) < 1e-9 && abs(mid.out - cos(Double.pi / 4)) < 1e-9, "crossfade: half way both at 0.707")
+        let short = Crossfade.gains(elapsed: 1, seconds: 5, outLength: 1)
+        check(short.out < 1e-9 && abs(short.in - sin(0.2 * Double.pi / 2)) < 1e-9, "crossfade: an old track with 1 s left is gone after 1 s")
+        let before = Crossfade.gains(elapsed: -1, seconds: 5, outLength: 5)
+        check(before.out == 1 && before.in == 0, "crossfade: nothing moves before the new track makes sound")
+        check(Crossfade.fadeOutLength(seconds: 5, left: 2) == 2 && Crossfade.fadeOutLength(seconds: 5, left: 0.1) == 0.3
+              && Crossfade.fadeOutLength(seconds: 5, left: 9) == 5, "crossfade: the old track fades over what it has left")
+    }
+
+    /// The transition with two real players on silent files: 4-second tracks, 1.5 s of transition.
+    @MainActor private static func crossfadeCheck() {
+        let fast = RetryPolicy(delays: [0.01, 0.01, 0.01])
+        let quiet = toneFile(seconds: 4, name: "cf-quiet", amplitude: 0)
+        defer { try? FileManager.default.removeItem(at: quiet) }
+        let list = (1...4).map { track(nil, id: $0) }
+        func make(_ seconds: Double = 1.5, resolve: @escaping @MainActor (Track) async throws -> StreamSource = { _ in StreamSource(url: quiet) },
+                  report: @escaping @MainActor (Track) -> Void = { _ in }) -> NativePlayback {
+            let pb = NativePlayback(policy: fast, resolve: resolve, report: report, hasOutput: { true }, crossfade: { seconds }, prepareLead: 1.0)
+            pb.setVolume(0.5)
+            return pb
+        }
+
+        // the next track starts under the end of the old one; the bar, the report and the heart switch once
+        do {
+            var titles: [String] = [], reported: [Int] = [], asked: [Int] = []
+            let pb = make(resolve: { t in asked.append(t.id); return StreamSource(url: quiet) }, report: { reported.append($0.id) })
+            pb.onState = { s in if titles.last != s.title { titles.append(s.title) } }
+            pb.start(list[0], in: Array(list[0..<3]), shuffle: false)
+            pump(8) { pb.crossfading }
+            let p = pb.playersForTests
+            check(pb.crossfading && pb.state.title == "t2" && p.current.running && p.other.running,
+                  "crossfade: the next track starts while the old one still plays (\(pb.state.title), \(p))")
+            check(reported == [1, 2] && pb.state.position < 1, "crossfade: the new track is reported at once, its time from 0 (\(reported), \(pb.state.position))")
+            pump(0.6) { false }
+            let mid = pb.playersForTests
+            check(mid.current.level > 0.02 && mid.current.level < 0.49 && mid.other.level > 0.02 && mid.other.level < 0.49,
+                  "crossfade: half way both play at part loudness (\(mid))")
+            pb.setVolume(0.25)
+            let v = pb.playersForTests
+            check(v.current.level <= 0.2501 && v.other.level <= 0.2501 && v.current.level > 0, "crossfade: the volume reaches both players (\(v))")
+            pump(4) { !pb.crossfading }
+            let end = pb.playersForTests
+            check(!pb.crossfading && !end.other.running && end.current.running && abs(end.current.level - 0.25) < 0.001,
+                  "crossfade: then the old track stops and the new one plays at the user's volume (\(end))")
+            check(titles == ["t1", "t2"] && asked == [1, 2], "crossfade: the bar switched once, each address asked once (\(titles), \(asked))")
+            pb.deactivate()
+        }
+        // pause in the middle stops both, Play goes on with both; a Go+ preview opened in advance: one message at the start
+        do {
+            var notices: [String] = []
+            let pb = make(resolve: { t in StreamSource(url: quiet, preview: t.id == 2) })
+            pb.onNotice = { notices.append($0) }
+            pb.start(list[0], in: Array(list[0..<3]), shuffle: false)
+            pump(8) { pb.crossfading }
+            check(notices == ["Трек Go+: играет 30-секундный отрывок."], "crossfade: a Go+ preview says so once, when it starts (\(notices))")
+            pb.pause()
+            pump(0.3) { false }
+            let paused = pb.playersForTests
+            check(pb.crossfading && !paused.current.running && !paused.other.running && !pb.state.playing, "crossfade: pause stops both tracks (\(paused))")
+            pb.play()
+            pump(0.3) { false }
+            let again = pb.playersForTests
+            check(pb.crossfading && again.current.running && again.other.running && pb.state.playing, "crossfade: Play goes on with both (\(again))")
+            pump(4) { !pb.crossfading }
+            check(!pb.playersForTests.other.running && pb.state.title == "t2" && notices.count == 1, "crossfade: and finishes after the pause")
+            pb.deactivate()
+        }
+        // Next in the middle: at once, the old sound is cut
+        do {
+            let pb = make()
+            pb.start(list[0], in: Array(list[0..<3]), shuffle: false)
+            pump(8) { pb.crossfading }
+            pb.next()
+            let p = pb.playersForTests
+            check(!pb.crossfading && pb.state.title == "t3" && !p.other.running, "crossfade: Next cuts the transition at once (\(pb.state.title), \(p))")
+            pump(3) { pb.state.playing && pb.state.position > 0.2 }
+            check(pb.state.title == "t3" && pb.playersForTests.current.level == 0.5, "crossfade: the next track at full loudness")
+            pb.deactivate()
+        }
+        // off: no overlap, nothing opened in advance, the next track after the end as before
+        do {
+            let pb = make(0)
+            var overlap = false, opened = false
+            pb.start(list[0], in: Array(list[0..<2]), shuffle: false)
+            pump(9) {
+                if pb.crossfading || pb.playersForTests.other.running { overlap = true }
+                if pb.preparedId != nil { opened = true }
+                return pb.state.title == "t2" && pb.state.playing && pb.state.position > 0.2
+            }
+            check(pb.state.title == "t2" && !overlap && !opened, "crossfade: off: the track ends, then the next one (\(pb.state.title), \(overlap), \(opened))")
+            pb.deactivate()
+        }
+        // the user sought into the end: no transition for this track
+        do {
+            let pb = make()
+            var overlap = false
+            pb.start(list[0], in: Array(list[0..<2]), shuffle: false)
+            pump(4) { pb.state.playing && pb.state.position > 0.3 && pb.state.duration > 3 }
+            pb.seek(toFraction: 2.0 / 4.0)
+            pump(6) {
+                if pb.crossfading || pb.playersForTests.other.running || pb.preparedId != nil { overlap = true }
+                return pb.state.title == "t2" && pb.state.playing && pb.state.position > 0.2
+            }
+            check(pb.state.title == "t2" && !overlap, "crossfade: after a seek into the end the track just ends (\(pb.state.title), \(overlap))")
+            pb.deactivate()
+        }
+        // the last track of the queue: nothing is asked for in advance
+        do {
+            var asked: [Int] = [], seen = false
+            let pb = make(resolve: { t in asked.append(t.id); return StreamSource(url: quiet) })
+            pb.start(list[0], in: [list[0]], shuffle: false)
+            pump(7) {
+                if pb.crossfading || pb.preparedId != nil { seen = true }
+                return pb.state.duration > 0 && !pb.state.playing && pb.state.position >= pb.state.duration
+            }
+            check(asked == [1] && !seen && !pb.state.playing, "crossfade: the last track just ends (\(asked), \(seen))")
+            pb.deactivate()
+        }
+        // the next track cannot be opened: silent at first, the track ends, then the usual skip with one message
+        do {
+            var notices: [String] = [], reported: [Int] = []
+            let pb = make(resolve: { t in
+                if t.id == 2 { throw SCApi.ApiError.http("http_404") }
+                return StreamSource(url: quiet)
+            }, report: { reported.append($0.id) })
+            pb.onNotice = { notices.append($0) }
+            pb.start(list[0], in: Array(list[0..<3]), shuffle: false)
+            var crossed = false
+            pump(4) {
+                if pb.crossfading { crossed = true }
+                return pb.preparedId == 2
+            }
+            pump(0.5) { false }
+            check(pb.state.title == "t1" && notices.isEmpty && pb.skips == 0, "crossfade: a next track that cannot be opened says nothing yet (\(notices))")
+            pump(8) {
+                if pb.crossfading { crossed = true }
+                return reported == [1, 3]
+            }
+            check(reported == [1, 3] && !crossed, "crossfade: no transition, the track ends and the broken one is skipped (\(reported))")
+            check(notices == ["Не удалось сыграть «t2»: трек удалён или недоступен. Включаю следующий."], "crossfade: one skip message (\(notices))")
+            pump(1) { false }
+            check(pb.skips == 0, "crossfade: the skip count starts again once a track plays (\(pb.skips))")
+            pb.deactivate()
         }
     }
 
@@ -1191,7 +1688,10 @@ enum SelfTest {
         check((try? StreamPick.choose([t("opus_0_0", "hls", "audio/ogg; codecs=\"opus\""), t("aac_96k", "hls")]))?.preset == "aac_96k", "stream: opus is skipped")
         func fails(_ list: [Transcoding]) -> StreamError? { do { _ = try StreamPick.choose(list) } catch { return error as? StreamError }; return nil }
         check(fails([]) == .noMedia, "stream: nothing listed")
-        check(fails([t("mp3_1_0", "progressive", "audio/mpeg", snipped: true), t("aac_160k", "hls", snipped: true)]) == .previewOnly, "stream: only previews")
+        let previews = [t("opus_0_0", "hls", "audio/ogg", snipped: true), t("aac_160k", "hls", snipped: true), t("mp3_1_0", "progressive", "audio/mpeg", snipped: true)]
+        check((try? StreamPick.choose(previews)).map { $0.snipped && $0.proto == "progressive" } == true, "stream: Go+ without the subscription: the best preview is taken")
+        check((try? StreamPick.choose([t("aac_160k", "hls", snipped: true), t("aac_96k", "hls")]))?.snipped == false, "stream: a full stream wins over a better preview")
+        check(fails([t("opus_0_0", "hls", "audio/ogg", snipped: true)]) == .noPlayableFormat, "stream: a preview the player cannot play is no format")
         check(fails([t("aac_160k", "encrypted-hls"), t("opus_0_0", "hls", "audio/ogg")]) == .noPlayableFormat, "stream: only formats the player cannot play")
         // parsing the track JSON like the API sends it
         let json: [String: Any] = ["media": ["transcodings": [
@@ -1211,7 +1711,7 @@ enum SelfTest {
     // MARK: Native player (stage M1)
 
     /// A quiet test tone as a WAV file: `seconds` long, 8 kHz, 16 bit, mono.
-    private static func toneFile(seconds: Double, name: String) -> URL {
+    private static func toneFile(seconds: Double, name: String, amplitude: Double = 2000) -> URL {
         let rate = 8000, n = Int(Double(rate) * seconds)
         var d = Data()
         func u32(_ v: Int) { var x = UInt32(v).littleEndian; d.append(Data(bytes: &x, count: 4)) }
@@ -1219,7 +1719,7 @@ enum SelfTest {
         d.append("RIFF".data(using: .ascii)!); u32(36 + n * 2); d.append("WAVEfmt ".data(using: .ascii)!)
         u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
         d.append("data".data(using: .ascii)!); u32(n * 2)
-        for i in 0..<n { u16(Int(Int16(truncatingIfNeeded: Int(2000 * sin(Double(i) * 2 * .pi * 440 / Double(rate)))) ) & 0xFFFF) }
+        for i in 0..<n { u16(Int(Int16(truncatingIfNeeded: Int(amplitude * sin(Double(i) * 2 * .pi * 440 / Double(rate)))) ) & 0xFFFF) }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("sq-selftest-\(name).wav")
         try? d.write(to: url)
         return url

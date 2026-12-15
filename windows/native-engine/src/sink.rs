@@ -16,10 +16,34 @@ pub trait Sink: Send {
     fn flush(&mut self);
     fn set_paused(&mut self, paused: bool);
     fn set_volume(&mut self, volume: f32);
+    /// Moves the gain (a second volume, used for fades) from `from` to `to` over `seconds` of sound that is really played
+    /// (pauses and gaps do not count). `seconds` 0 sets `to` at once. The curve is equal-power, so two crossing fades keep the loudness.
+    fn set_gain_ramp(&mut self, from: f32, to: f32, seconds: f64);
+    /// The gain now (where a ramp has got to).
+    fn gain(&self) -> f32;
+}
+
+/// A fade: `done` of `total` frames played. `total` 0 means the steady gain `to`.
+#[derive(Clone, Copy, Debug)]
+struct Ramp { from: f32, to: f32, total: u64, done: u64 }
+
+impl Ramp {
+    const STEADY: Ramp = Ramp { from: 1.0, to: 1.0, total: 0, done: 0 };
+    fn gain(&self) -> f32 {
+        if self.total == 0 || self.done >= self.total { return self.to; }
+        let t = self.done as f32 / self.total as f32;
+        let q = t * std::f32::consts::FRAC_PI_2;
+        if self.to >= self.from { self.from + (self.to - self.from) * q.sin() } else { self.to + (self.from - self.to) * q.cos() }
+    }
+}
+
+struct Inner {
+    q: VecDeque<f32>,
+    ramp: Ramp,
 }
 
 struct Shared {
-    q: Mutex<VecDeque<f32>>,
+    q: Mutex<Inner>,
     played: AtomicU64,
     paused: AtomicBool,
     volume: AtomicU32,
@@ -40,7 +64,7 @@ pub struct RingPuller {
 
 impl RingSink {
     pub fn new(rate: u32) -> (RingSink, RingPuller) {
-        let s = Arc::new(Shared { q: Mutex::new(VecDeque::new()), played: AtomicU64::new(0), paused: AtomicBool::new(false), volume: AtomicU32::new(1.0f32.to_bits()), rate });
+        let s = Arc::new(Shared { q: Mutex::new(Inner { q: VecDeque::new(), ramp: Ramp::STEADY }), played: AtomicU64::new(0), paused: AtomicBool::new(false), volume: AtomicU32::new(1.0f32.to_bits()), rate });
         (RingSink { s: s.clone() }, RingPuller { s })
     }
 }
@@ -53,10 +77,15 @@ impl RingPuller {
             return 0;
         }
         let vol = f32::from_bits(self.s.volume.load(Ordering::Relaxed));
-        let mut q = match self.s.q.lock() { Ok(q) => q, Err(_) => { out.fill(0.0); return 0; } };
-        let n = out.len().min(q.len()) / 2 * 2;
-        for (i, v) in q.drain(..n).enumerate() {
-            out[i] = v * vol;
+        let mut g = match self.s.q.lock() { Ok(q) => q, Err(_) => { out.fill(0.0); return 0; } };
+        let n = out.len().min(g.q.len()) / 2 * 2;
+        let mut i = 0;
+        while i < n {
+            let gain = vol * g.ramp.gain();
+            out[i] = g.q.pop_front().unwrap_or(0.0) * gain;
+            out[i + 1] = g.q.pop_front().unwrap_or(0.0) * gain;
+            if g.ramp.total > 0 && g.ramp.done < g.ramp.total { g.ramp.done += 1; }
+            i += 2;
         }
         out[n..].fill(0.0);
         self.s.played.fetch_add((n / 2) as u64, Ordering::Relaxed);
@@ -64,21 +93,71 @@ impl RingPuller {
     }
 }
 
+/// Plays a ring made for one rate on a device that runs at another (0.8.0): after the default device changed (headphones
+/// plugged in, a USB card) its rate can differ from the ring's, which was fixed when the track started. Before 0.8.0 that
+/// device was refused and the sound stopped until a device with the old rate came back. Pulls ring frames as they are needed,
+/// converts them with `Resampler` and keeps what is left over for the next callback, so chunk sizes do not matter.
+/// The ring's played counter keeps counting ring frames, so the position stays right.
+pub struct RateBridge {
+    rs: crate::resample::Resampler,
+    ring_rate: u32,
+    dev_rate: u32,
+    left: VecDeque<f32>,
+    pulled: Vec<f32>,
+    conv: Vec<f32>,
+}
+
+impl RateBridge {
+    pub fn new(ring_rate: u32, dev_rate: u32) -> RateBridge {
+        RateBridge { rs: crate::resample::Resampler::new(ring_rate, dev_rate), ring_rate, dev_rate, left: VecDeque::new(), pulled: Vec::new(), conv: Vec::new() }
+    }
+
+    /// Fills `out` (interleaved stereo at the device's rate). What the ring does not have yet is silence, as with `pull`.
+    pub fn fill(&mut self, p: &RingPuller, out: &mut [f32]) {
+        let want = out.len() / 2;
+        let mut tries = 0;
+        while self.left.len() / 2 < want && tries < 4 {
+            tries += 1;
+            let need = want - self.left.len() / 2;
+            let frames = (need as u64 * self.ring_rate as u64).div_ceil(self.dev_rate as u64) as usize + 2;
+            self.pulled.resize(frames * 2, 0.0);
+            let got = p.pull(&mut self.pulled);
+            if got == 0 {
+                break;                                                    // paused or nothing buffered
+            }
+            self.conv.clear();
+            self.rs.process(&self.pulled[..got * 2], &mut self.conv);
+            self.left.extend(self.conv.iter().copied());
+        }
+        let n = out.len().min(self.left.len()) / 2 * 2;
+        for x in out[..n].iter_mut() {
+            *x = self.left.pop_front().unwrap_or(0.0);
+        }
+        out[n..].fill(0.0);
+    }
+}
+
 impl Sink for RingSink {
     fn rate(&self) -> u32 { self.s.rate }
     fn push(&mut self, samples: &[f32]) {
-        if let Ok(mut q) = self.s.q.lock() { q.extend(samples.iter().copied()); }
+        if let Ok(mut g) = self.s.q.lock() { g.q.extend(samples.iter().copied()); }
     }
-    fn buffered_frames(&self) -> usize { self.s.q.lock().map(|q| q.len() / 2).unwrap_or(0) }
+    fn buffered_frames(&self) -> usize { self.s.q.lock().map(|g| g.q.len() / 2).unwrap_or(0) }
     fn played_frames(&self) -> u64 { self.s.played.load(Ordering::Relaxed) }
     fn flush(&mut self) {
-        if let Ok(mut q) = self.s.q.lock() {
-            q.clear();
+        if let Ok(mut g) = self.s.q.lock() {
+            g.q.clear();
             self.s.played.store(0, Ordering::Relaxed);
         }
     }
     fn set_paused(&mut self, paused: bool) { self.s.paused.store(paused, Ordering::Relaxed); }
     fn set_volume(&mut self, volume: f32) { self.s.volume.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
+    fn set_gain_ramp(&mut self, from: f32, to: f32, seconds: f64) {
+        let (from, to) = (from.clamp(0.0, 1.0), to.clamp(0.0, 1.0));
+        let total = if seconds.is_finite() && seconds > 0.0 { (seconds * self.s.rate as f64) as u64 } else { 0 };
+        if let Ok(mut g) = self.s.q.lock() { g.ramp = Ramp { from, to, total, done: 0 }; }
+    }
+    fn gain(&self) -> f32 { self.s.q.lock().map(|g| g.ramp.gain()).unwrap_or(1.0) }
 }
 
 #[cfg(feature = "output")]
@@ -129,6 +208,8 @@ mod device {
         fn flush(&mut self) { self.ring.flush() }
         fn set_paused(&mut self, p: bool) { self.ring.set_paused(p) }
         fn set_volume(&mut self, v: f32) { self.ring.set_volume(v) }
+        fn set_gain_ramp(&mut self, from: f32, to: f32, seconds: f64) { self.ring.set_gain_ramp(from, to, seconds) }
+        fn gain(&self) -> f32 { self.ring.gain() }
     }
 
     struct Opened {
@@ -136,7 +217,9 @@ mod device {
         lost: Arc<AtomicBool>,
     }
 
-    fn open_stream(puller: &RingPuller) -> Result<(Opened, u32), String> {
+    /// Opens the default device for the ring made at `ring_rate`. A device at another rate gets the ring through a
+    /// `RateBridge`, so it plays too (before 0.8.0 it was refused and the sound stayed off).
+    fn open_stream(puller: &RingPuller, ring_rate: u32) -> Result<(Opened, u32), String> {
         let host = cpal::default_host();
         let dev = host.default_output_device().ok_or("no sound output device")?;
         let default = dev.default_output_config().map_err(|e| e.to_string())?;
@@ -155,13 +238,17 @@ mod device {
         let lost2 = lost.clone();
         let p = puller.clone();
         let mut tmp: Vec<f32> = Vec::new();
+        let mut bridge = (rate != ring_rate).then(|| RateBridge::new(ring_rate, rate));
         let stream = dev
             .build_output_stream::<f32, _, _>(
                 config,
                 move |data: &mut [f32], _| {
                     let frames = data.len() / channels;
                     tmp.resize(frames * 2, 0.0);
-                    p.pull(&mut tmp);
+                    match bridge.as_mut() {
+                        Some(b) => b.fill(&p, &mut tmp),
+                        None => { p.pull(&mut tmp); }
+                    }
                     for (f, out) in data.chunks_mut(channels).enumerate() {
                         let (l, r) = (tmp[f * 2], tmp[f * 2 + 1]);
                         match channels {
@@ -189,7 +276,7 @@ mod device {
             Err(e) => { let _ = ready.send(Err(e)); return; }
         };
         let (ring, puller) = RingSink::new(rate);
-        let mut current = match open_stream(&puller) {
+        let mut current = match open_stream(&puller, rate) {
             Ok((o, _)) => Some(o),
             Err(e) => { let _ = ready.send(Err(e)); return; }
         };
@@ -203,9 +290,8 @@ mod device {
             let lost = current.as_ref().map(|o| o.lost.load(Ordering::Relaxed)).unwrap_or(true);
             if lost {
                 current = None;
-                if let Ok((o, new_rate)) = open_stream(&puller) {
-                    if new_rate == rate { current = Some(o); }     // a device with another rate would need a new ring: keep trying the default
-                }
+                // any rate will do: a device at another rate gets the ring through a RateBridge
+                if let Ok((o, _)) = open_stream(&puller, rate) { current = Some(o); }
             }
         }
     }
@@ -214,6 +300,53 @@ mod device {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tone(frames: usize, rate: f64) -> Vec<f32> {
+        (0..frames).flat_map(|i| { let v = (2.0 * std::f64::consts::PI * 440.0 * i as f64 / rate).sin() as f32 * 0.5; [v, -v] }).collect()
+    }
+
+    #[test]
+    fn a_device_at_another_rate_still_gets_the_whole_sound() {
+        // the ring was made at 44.1 kHz, the new headphones run at 48 kHz
+        let (mut s, p) = RingSink::new(44100);
+        let x = tone(4410, 44100.0);                                    // 0.1 s
+        s.push(&x);
+        let mut b = RateBridge::new(44100, 48000);
+        let mut got = Vec::new();
+        for size in [480usize, 7, 1024, 333, 480, 480, 480, 480, 480, 480, 480] {
+            let mut out = vec![9.0f32; size * 2];
+            b.fill(&p, &mut out);
+            got.extend_from_slice(&out);
+        }
+        assert_eq!(s.played_frames(), 4410, "every ring frame was played, the position stays right");
+        assert_eq!(s.buffered_frames(), 0);
+        let sounding = got.chunks(2).rposition(|f| f[0] != 0.0).unwrap() + 1;
+        assert!((4795..=4802).contains(&sounding), "0.1 s at 48 kHz is about 4800 frames: {sounding}");
+        // the same as converting all of it at once: chunk sizes do not change the sound
+        let mut whole = Vec::new();
+        crate::resample::Resampler::new(44100, 48000).process(&x, &mut whole);
+        for (i, (a, w)) in got.iter().zip(whole.iter()).enumerate() {
+            assert!((a - w).abs() < 1e-6, "sample {i}: {a} vs {w}");
+        }
+        assert!(got[whole.len()..].iter().all(|v| *v == 0.0), "after the end: silence, not garbage");
+    }
+
+    #[test]
+    fn a_bridge_is_silent_while_paused_and_with_nothing_buffered() {
+        let (mut s, p) = RingSink::new(48000);
+        let mut b = RateBridge::new(48000, 44100);
+        let mut out = vec![9.0f32; 64];
+        b.fill(&p, &mut out);
+        assert!(out.iter().all(|v| *v == 0.0));
+        s.push(&tone(100, 48000.0));
+        s.set_paused(true);
+        b.fill(&p, &mut out);
+        assert!(out.iter().all(|v| *v == 0.0));
+        assert_eq!(s.played_frames(), 0);
+        s.set_paused(false);
+        b.fill(&p, &mut out);
+        assert!(out.iter().any(|v| *v != 0.0));
+    }
 
     #[test]
     fn pull_gives_what_was_pushed_and_counts_frames() {
@@ -260,6 +393,62 @@ mod tests {
         s.push(&[1.0, 1.0]);
         p.pull(&mut out);
         assert_eq!(out, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn ramp_up_is_equal_power_and_counts_played_frames_only() {
+        let (mut s, p) = RingSink::new(100);
+        s.set_gain_ramp(0.0, 1.0, 1.0);                          // 100 frames
+        assert_eq!(s.gain(), 0.0);
+        s.push(&vec![1.0; 200]);                                  // 100 frames of 1.0
+        let mut out = [0.0f32; 100];                              // 50 frames: half way
+        p.pull(&mut out);
+        assert_eq!(out[0], 0.0);
+        let mid = s.gain();
+        assert!((mid - (std::f32::consts::FRAC_PI_4).sin()).abs() < 0.02, "{mid}");
+        let mut out2 = [0.0f32; 100];
+        p.pull(&mut out2);
+        assert!((s.gain() - 1.0).abs() < 1e-6);
+        assert!(out2[98] > 0.99);                                 // the last frame is nearly full
+        // an underrun (nothing buffered) does not move the ramp
+        s.set_gain_ramp(0.0, 1.0, 1.0);
+        let mut silence = [0.0f32; 20];
+        assert_eq!(p.pull(&mut silence), 0);
+        assert_eq!(s.gain(), 0.0);
+    }
+
+    #[test]
+    fn ramp_down_ends_silent_and_crossing_fades_keep_power() {
+        let (mut a, _pa) = RingSink::new(100);
+        let (mut b, _pb) = RingSink::new(100);
+        a.set_gain_ramp(1.0, 0.0, 1.0);
+        b.set_gain_ramp(0.0, 1.0, 1.0);
+        for k in 0..=10u64 {
+            let (ga, gb) = {
+                let t = k as f32 / 10.0;
+                let q = t * std::f32::consts::FRAC_PI_2;
+                (q.cos(), q.sin())
+            };
+            assert!((ga * ga + gb * gb - 1.0).abs() < 1e-5);
+        }
+        a.set_gain_ramp(1.0, 0.0, 0.0);                           // 0 seconds: the end value at once
+        assert_eq!(a.gain(), 0.0);
+        b.set_gain_ramp(0.0, 1.0, -3.0);                          // nonsense seconds: the end value at once
+        assert_eq!(b.gain(), 1.0);
+    }
+
+    #[test]
+    fn pause_freezes_a_ramp() {
+        let (mut s, p) = RingSink::new(100);
+        s.set_gain_ramp(1.0, 0.0, 1.0);
+        s.push(&vec![1.0; 200]);
+        s.set_paused(true);
+        let mut out = [0.0f32; 50];
+        p.pull(&mut out);
+        assert_eq!(s.gain(), 1.0);
+        s.set_paused(false);
+        p.pull(&mut out);
+        assert!(s.gain() < 1.0);
     }
 
     #[test]

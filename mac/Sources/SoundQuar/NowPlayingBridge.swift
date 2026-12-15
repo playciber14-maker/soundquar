@@ -12,33 +12,17 @@ struct TrackState: Equatable {
     var position: Double = 0
     var playing = false
     var liked = false
-    var canLike = false          // the site player shows a like button for this track
-    var shuffle = false          // the site plays the queue shuffled
-    var canShuffle = false       // the site player has its shuffle button
-    var skipping = false         // next/previous pressed in the app, the new track has not arrived yet
+    var canLike = false          // the like button writes the like to the account
+    var shuffle = false          // the queue plays shuffled
+    var canShuffle = false       // the shuffle button is shown
+    var skipping = false         // next/previous pressed, the new track has not started yet
     var hasTrack: Bool { !title.isEmpty }
 
     /// Equal apart from the playing position (which changes every second).
     func sameExceptPosition(_ o: TrackState) -> Bool { var a = self, b = o; a.position = 0; b.position = 0; return a == b }
 }
 
-/// The optimistic part of the player (stage 20): a Play/Pause or skip pressed in the app shows at once;
-/// the page's reports keep it until they agree or the window runs out, then the page's state wins.
-enum Optimistic {
-    static let window = 1.5         // seconds the page has to confirm Play/Pause
-    static let skipWindow = 2.5     // seconds the page has to bring the next track
-
-    /// `incoming` is a fresh report from the page; `current` is what the bar shows.
-    static func merge(_ incoming: inout TrackState, current: TrackState, expect: inout Bool?, until: Date,
-                      skipUntil: Date, now: Date) {
-        if let e = expect {
-            if incoming.playing == e || now >= until { expect = nil } else { incoming.playing = e }
-        }
-        if current.skipping, now < skipUntil, incoming.title == current.title { incoming.skipping = true }
-    }
-}
-
-/// The playing position and duration, published on their own: the site reports the position every second,
+/// The playing position and duration, published on their own: the player reports the position twice a second,
 /// and only the few views that show it (player bar time and waveform, the Home hero) should redraw then.
 @MainActor
 final class PlaybackClock: ObservableObject {
@@ -57,21 +41,49 @@ final class PlayerPresence: ObservableObject {
 
 enum PlayerCommand: String { case play, pause, toggle, next, previous }
 
-/// A like made through the API while the site's player owns the bar: the site's own like button knows nothing about it, so its
-/// state is overridden for that track until the track changes.
-struct LikeOverride: Equatable {
-    var url: URL
-    var liked: Bool
-    /// Puts the override on a state read from the site; false when it is another track now (the override is over).
-    func apply(to s: inout TrackState) -> Bool {
-        guard s.trackURL == url else { return false }
-        s.liked = liked
-        return true
+/// The site never plays music (0.8.0). When its hidden player reports that it plays anyway, it is paused at once. If the
+/// user pressed Play on a site page they can see (an artist or a track page inside the app), that track goes to the app's
+/// own player; if it is the track the app already has, the app's player simply goes on.
+enum SiteGuard {
+    struct Action: Equatable {
+        var pauseSite = false
+        var handOver: URL?          // play this track with the app's own player
+        var resumeApp = false       // the same track as the app's: play it there
+    }
+
+    static func decide(sitePlaying: Bool, siteTrack: URL?, appTrack: URL?, appPlaying: Bool, siteVisible: Bool) -> Action {
+        guard sitePlaying else { return Action() }
+        guard siteVisible, let u = siteTrack, let host = u.host?.lowercased(), host == "soundcloud.com" || host.hasSuffix(".soundcloud.com") else { return Action(pauseSite: true) }
+        if let a = appTrack, NavigationModel.samePage(a, u) { return Action(pauseSite: true, resumeApp: !appPlaying) }
+        return Action(pauseSite: true, handOver: u)
     }
 }
 
-/// Receives the player state from bridge.js, publishes it to macOS Now Playing,
-/// and turns media keys / Control Center buttons into clicks on the site's player.
+/// What a soundcloud.com address is, from the answer of `/resolve`: a track, a playlist (album, mix) or something else.
+enum LinkTarget: Equatable {
+    case track(Track), playlist(PlaylistRef), none
+
+    static func parse(_ json: Any?) -> LinkTarget {
+        guard let d = json as? [String: Any] else { return .none }
+        switch d["kind"] as? String {
+        case "track": return Track(json: d).map { .track($0) } ?? .none
+        case "playlist", "system-playlist": return CatalogPlaylist(json: d).map { .playlist(PlaylistRef($0)) } ?? .none
+        default: return .none
+        }
+    }
+
+    /// A soundcloud.com address typed or pasted into the search field.
+    static func link(in text: String) -> URL? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.contains(" "), let u = URL(string: t.hasPrefix("http") ? t : "https://" + t), u.scheme == "https" || u.scheme == "http",
+              let host = u.host?.lowercased(), host == "soundcloud.com" || host.hasSuffix(".soundcloud.com"),
+              u.path.count > 1 else { return nil }
+        return u
+    }
+}
+
+/// The player: the app's own player (`NativePlayback`) behind the player bar, the mini player, the menu, media keys and
+/// macOS Now Playing. The site's page (bridge.js) only reports its own player's state, so that it can be kept silent.
 @MainActor
 final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler {
     /// The player state. Views observing the bridge redraw only when something other than the position
@@ -83,6 +95,7 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
             if clock.duration != state.duration { clock.duration = state.duration }
             if clock.playing != state.playing { clock.playing = state.playing }
             if presence.hasTrack != state.hasTrack { presence.hasTrack = state.hasTrack }
+            stateAt = Date()
             stateChanges.send(state)
         }
     }
@@ -92,9 +105,46 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
     let stateChanges = CurrentValueSubject<TrackState, Never>(TrackState())
     /// Called on every state change (used by Discord presence).
     var onChange: ((TrackState) -> Void)?
+    /// Whether the site's page is on screen (then a Play pressed on it is the user's: the track goes to the app's player).
+    var siteVisible: () -> Bool = { false }
     private weak var webView: WKWebView?
     private var artworkURL: URL?
     private var artwork: MPMediaItemArtwork?
+
+    /// Fades the sound out and pauses after a chosen time or at the end of the track.
+    let sleep = SleepTimer()
+    private var stateAt = Date.distantPast           // when `state` was last reported
+    /// The sleep timer's part of the loudness (1: none). The user's own volume is not touched by the fade.
+    private var fadeGain = 1.0
+    /// What the player gets.
+    var outputVolume: Double { VolumeMath.output(volume: volume, muted: muted, gain: fadeGain) }
+
+    override init() {
+        super.init()
+        sleep.playback = { [weak self] in
+            guard let self, self.state.hasTrack else { return .init() }
+            let s = self.state
+            return .init(id: s.trackURL?.absoluteString ?? "\(s.artist) - \(s.title)", position: s.position, duration: s.duration,
+                         playing: s.playing, starting: self.playlistStarting, reportedAt: self.stateAt)
+        }
+        sleep.perform = { [weak self] e in self?.sleepEffect(e) }
+    }
+
+    /// The sleep timer paused the music and the user has not played anything since: nothing may start by itself.
+    private var sleepStopped = false
+    private var playlistStarting = false
+
+    private func sleepEffect(_ e: SleepLogic.Effect) {
+        switch e {
+        case .gain(let g): fadeGain = g; pushVolume(save: false)
+        case .pause:
+            sleepStopped = true
+            if let native, native.active { native.stopContinuing() }
+            if state.playing { perform(.pause) }
+        case .finished: break
+        case .stuck: show("Таймер сна: не удалось поставить на паузу, звук выключен.", for: 10)
+        }
+    }
 
     /// Preview renders: a made-up track in the player bar.
     func showPreview(_ s: TrackState) { state = s }
@@ -110,30 +160,25 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         return WKUserScript(source: src, injectionTime: .atDocumentStart, forMainFrameOnly: false)
     }
 
-    // MARK: Own player (stage M4)
+    // MARK: The app's own player
 
-    /// The app's own player. While it owns the playing track (`native.active`) the site's reports are ignored and
-    /// every command goes to it; when it cannot play a track, the site's player takes that track (the old way).
+    /// The app's own player, the only one since 0.8.0. Until the first track is started it is not active and the
+    /// commands (media keys, menu) do nothing.
     private var native: NativePlayback?
-    private var openFallback: ((URL) -> Void)?
     var playsInApp: Bool { native?.active == true }
 
-    /// A like or unlike made in the app's own player (the library page follows it).
+    /// A like or unlike made in the player (the library page follows it).
     var onLikeChanged: ((Track, Bool) -> Void)?
     private var nativeApi: SCApi?
-    private var likeStore: LikeStore?
-    private var siteLike: LikeOverride?
-    private var siteLikeBusy = false
-    private var siteTrackCache: (url: URL, track: Track)?
     private var playlistToken = 0
+    private var linkToken = 0
 
     func configureNative(api: SCApi) {
         nativeApi = api
         let resolver = StreamResolver(api: api)
         let store = LikeStore(fetch: { try await api.likedTrackIds() })
-        likeStore = store
         let nb = NativePlayback(
-            resolve: { try await resolver.streamURL(trackId: $0.id) },
+            resolve: { try await resolver.stream(trackId: $0.id) },
             report: { t in Task { await api.reportPlay(trackId: t.id) } },
             more: { t in
                 guard Prefs.continueAfterList else { return [] }
@@ -145,11 +190,23 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
                     try await api.setLike(trackId: t.id, on: on)
                     store.set(t.id, on: on)
                     self?.onLikeChanged?(t, on)
-                }))
-        nb.setVolume(muted ? 0 : volume)
+                }),
+            // the setting; none while the sleep timer waits for the end of the track (it pauses before the next one)
+            crossfade: { [weak self] in self?.crossfadeSeconds ?? 0 })
+        useNative(nb)
+        AudioOutput.watch { [weak nb] in nb?.outputDeviceChanged() }
+    }
+
+    /// The crossfade setting (the self-test hands in its own, so the Mac's settings are neither read nor written).
+    var crossfadeSetting: () -> Int = { Prefs.crossfadeSeconds }
+    /// Seconds of transition the player uses now.
+    var crossfadeSeconds: Double { Crossfade.effective(setting: crossfadeSetting(), sleepMode: sleep.mode) }
+
+    /// Puts `nb` behind the player bar (`configureNative`; the self-test uses a player of local files).
+    func useNative(_ nb: NativePlayback) {
+        nb.setVolume(outputVolume)
         nb.onState = { [weak self] s in self?.nativeState(s) }
-        nb.onFallback = { [weak self] t in self?.nativeFallback(t) }
-        nb.onNotice = { [weak self] m in self?.show(m, for: 5) }
+        nb.onNotice = { [weak self] m in self?.show(m, for: 6) }
         native = nb
     }
 
@@ -160,42 +217,35 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         onChange?(s)
     }
 
-    private func nativeFallback(_ t: Track) {
-        show("Не удалось сыграть в приложении. Запускаю через сайт.", for: 6)
-        NSLog("[SoundQuar] own player gave up on track %d, using the site", t.id)
-        play(t.permalinkURL, fallback: openFallback ?? { _ in })
-    }
-
-    /// Plays `track` and the rest of `list` after it: with the app's own player when it is switched on in Settings,
-    /// otherwise (or when that fails) with the site's player.
-    func play(_ track: Track, in list: [Track], fallback: @escaping (URL) -> Void) {
-        guard Prefs.nativePlayback, let native, webView != nil else { play(track.permalinkURL, fallback: fallback); return }
-        openFallback = fallback
+    /// Plays `track` and the rest of `list` after it.
+    func play(_ track: Track, in list: [Track]) {
+        guard let native else { return }
+        userStarts()
+        playlistStarting = false
         playlistToken += 1                               // a playlist that is still loading must not add to this one
-        playToken += 1                                   // a start of the site's player still in progress is cancelled
-        pendingURL = nil; pendingFallback = nil
-        webView?.evaluateJavaScript("window.__cumulus && window.__cumulus.command('pause')", completionHandler: nil)
-        native.setVolume(muted ? 0 : volume)
+        linkToken += 1                                   // nor a link that is still being looked up
+        silenceSite()
+        native.setVolume(outputVolume)
         native.start(track, in: list, shuffle: shuffleWanted)
     }
 
-    /// Plays a whole playlist, album, mix or chart with the app's own player: the first full track starts at once, the
-    /// rest joins the queue as it arrives. `start` (with the `loaded` tracks the page already has) starts from that track.
-    /// With the setting off, or when the playlist cannot be read, the site's player takes the playlist as before.
-    func playPlaylist(_ ref: PlaylistRef, start: Track? = nil, loaded: [Track] = [], fallback: @escaping (URL) -> Void) {
-        guard Prefs.nativePlayback, let native, let api = nativeApi, webView != nil else { play(ref.permalinkURL, fallback: fallback); return }
-        openFallback = fallback
+    /// Plays a whole playlist, album, mix or chart: the first full tracks start at once, the rest joins the queue as it
+    /// arrives (50 at a time). `start` (with the `loaded` tracks the page already has) starts from that track.
+    func playPlaylist(_ ref: PlaylistRef, start: Track? = nil, loaded: [Track] = []) {
+        guard let native, let api = nativeApi else { return }
+        userStarts()
+        playlistStarting = false
         playlistToken += 1
+        linkToken += 1
         let my = playlistToken
-        playToken += 1
-        pendingURL = nil; pendingFallback = nil
-        webView?.evaluateJavaScript("window.__cumulus && window.__cumulus.command('pause')", completionHandler: nil)
-        native.setVolume(muted ? 0 : volume)
+        silenceSite()
+        native.setVolume(outputVolume)
         var started = false
         if let start, !loaded.isEmpty {                  // the page already has tracks: no waiting
             native.start(start, in: loaded, shuffle: shuffleWanted)
             started = true
         } else {
+            playlistStarting = true
             show("Запускаю…", for: 30)
         }
         Task { @MainActor [weak self] in
@@ -205,6 +255,7 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
                     guard let self, my == self.playlistToken else { return false }
                     if started { native.append(batch); return true }
                     started = true
+                    self.playlistStarting = false
                     if self.notice == "Запускаю…" { self.show(nil, for: 0) }
                     let first = start.flatMap { s in batch.first { $0.id == s.id } } ?? batch[0]
                     native.start(first, in: batch, shuffle: self.shuffleWanted)
@@ -212,23 +263,74 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 }
             } catch { failure = error }
             guard let self, my == self.playlistToken else { return }
-            if !started {                                // nothing playable arrived: the site's player takes it
-                if let failure { NSLog("[SoundQuar] playlist could not be read for the own player: %@", String(describing: failure)) }
-                self.play(ref.permalinkURL, fallback: fallback)
+            self.playlistStarting = false
+            if !started {
+                if let failure { NSLog("[SoundQuar] playlist could not be read: %@", String(describing: failure)) }
+                self.show(failure.map { "Не удалось открыть плейлист: \(PlayFailure.reason($0))." }
+                          ?? "В плейлисте нет треков, которые можно сыграть.", for: 6)
             } else if let failure {
                 NSLog("[SoundQuar] the rest of the playlist could not be loaded: %@", String(describing: failure))
             }
         }
     }
 
+    /// Plays what a soundcloud.com address points to: a track, or a playlist/album (through SoundCloud's API, never the site).
+    func playLink(_ url: URL) {
+        guard let api = nativeApi else { return }
+        userStarts()
+        playlistToken += 1
+        linkToken += 1
+        let my = linkToken
+        playlistStarting = true
+        show("Запускаю…", for: 30)
+        Task { @MainActor [weak self] in
+            var target = LinkTarget.none
+            var failure: Error?
+            do { target = LinkTarget.parse(try await api.resolve(url)) } catch { failure = error }
+            guard let self, my == self.linkToken else { return }
+            self.playlistStarting = false
+            if self.notice == "Запускаю…" { self.show(nil, for: 0) }
+            switch target {
+            case .track(let t): self.play(t, in: [t])
+            case .playlist(let r): self.playPlaylist(r)
+            case .none:
+                if let failure, !PlayFailure.isNotFound(failure) {
+                    self.show("Не удалось открыть ссылку: \(PlayFailure.reason(failure)).", for: 6)
+                } else {
+                    self.show("По этому адресу нет трека или плейлиста.", for: 6)
+                }
+            }
+        }
+    }
+
+    // MARK: The site stays silent
+
+    /// Pauses the site's own player and keeps its sound at zero.
+    private func silenceSite() {
+        webView?.evaluateJavaScript("window.__cumulus && window.__cumulus.command('pause'); window.__sqSetVolume && window.__sqSetVolume(0, true); 0",
+                                    completionHandler: nil)
+    }
+
+    private var handedOver: (url: URL, at: Date)?
+
+    /// The site started a track (the user pressed Play on a site page): the app's player takes it.
+    private func handOver(_ url: URL) {
+        if let h = handedOver, NavigationModel.samePage(h.url, url), Date().timeIntervalSince(h.at) < 10 { return }
+        handedOver = (url, Date())
+        guard let api = nativeApi else { return }
+        Task { @MainActor [weak self] in
+            let t = try? await api.resolveTrack(url)
+            guard let self else { return }
+            if let t { self.play(t, in: [t]) } else { self.show("Не удалось открыть этот трек в приложении.", for: 5) }
+        }
+    }
+
     // MARK: Volume
 
-    /// SoundQuar's volume (0...1). It drives the site's sound directly (the site's own hidden slider,
-    /// found at 13%, is no longer taken into account). Kept between launches.
+    /// SoundQuar's volume (0...1), for the app's own player. Kept between launches. The site's sound is always 0.
     @Published private(set) var volume: Double = NowPlayingBridge.initialVolume()
     @Published private(set) var muted: Bool = UserDefaults.standard.bool(forKey: "playerMuted")
     private var volumeSynced = false
-    private var volumeReported = false
 
     /// The first launch with direct volume starts at 15% (about the loudness heard before, when the
     /// site's 13% was multiplied in), so the sound does not suddenly get 7-8 times louder.
@@ -241,7 +343,7 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         return VolumeMath.clamp(d.object(forKey: "playerVolume") as? Double ?? VolumeMath.firstDirectVolume)
     }
 
-    /// `commit` is false while the slider is being dragged (only the page is updated then).
+    /// `commit` is false while the slider is being dragged (nothing is saved then).
     func setVolume(_ v: Double, commit: Bool = true) {
         volume = VolumeMath.clamp(v)
         if volume > 0 && muted { muted = false }
@@ -254,26 +356,16 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         pushVolume(save: true)
     }
 
-    /// The response bench (SQ_BENCH_LIVE): silence the page while it toggles Play/Pause, nothing saved.
+    /// The response bench (SQ_BENCH_LIVE): silence the player while it toggles Play/Pause, nothing saved.
     func benchSilence(_ on: Bool) {
-        webView?.evaluateJavaScript("window.__sqSetVolume ? window.__sqSetVolume(\(volume), \(on || muted)) : 'no_hook'", completionHandler: nil)
+        native?.setVolume(on ? 0 : outputVolume)
     }
 
     private func pushVolume(save: Bool) {
-        native?.setVolume(muted ? 0 : volume)
+        native?.setVolume(outputVolume)
         if save {
             UserDefaults.standard.set(volume, forKey: "playerVolume")
             UserDefaults.standard.set(muted, forKey: "playerMuted")
-        }
-        let js = "window.__sqSetVolume ? window.__sqSetVolume(\(volume), \(muted)) : 'no_hook'"
-        webView?.evaluateJavaScript(js) { [weak self] result, _ in
-            Task { @MainActor in
-                guard let self, save, !self.volumeReported, let info = result as? String else { return }
-                // Once per launch: what the page has (counts only), to tell why volume might not work.
-                self.volumeReported = true
-                NSLog("[SoundQuar] volume: %@", info)
-                Self.appendDiagnostics("volume \(info)")
-            }
         }
     }
 
@@ -284,310 +376,83 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
     // MARK: JS -> Swift
 
+    /// The site's player reports its state. It is never shown: it only tells whether the site has started playing.
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage) {
         guard let d = message.body as? [String: Any] else { return }
-        if !volumeSynced && d["playResult"] == nil {
-            volumeSynced = true                        // the page is alive: give it the saved volume
-            pushVolume(save: false)
-        }
-        if let code = d["playResult"] as? String { handlePlayResult(code); return }
-        if let xy = d["playClick"] as? [NSNumber], xy.count == 2 {
-            if pendingURL != nil { clickInPage(x: xy[0].doubleValue, y: xy[1].doubleValue) }
-            return
-        }
-        if let xy = d["actionClick"] as? [NSNumber], xy.count == 2 {
-            // Only right after the user pressed seek or like in the app; the page cannot click on its own.
-            if Date() < actionAllowedUntil {
-                actionAllowedUntil = .distantPast
-                clickInPage(x: xy[0].doubleValue, y: xy[1].doubleValue)
-            }
-            return
-        }
-        if playsInApp { return }                         // the app's own player owns the bar now
-        var s = TrackState()
-        s.title = d["title"] as? String ?? ""
-        s.artist = d["artist"] as? String ?? ""
-        s.artworkURL = (d["artwork"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
-        s.trackURL = (d["url"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
-        s.duration = (d["duration"] as? NSNumber)?.doubleValue ?? 0
-        s.position = (d["position"] as? NSNumber)?.doubleValue ?? 0
-        s.playing = (d["playing"] as? NSNumber)?.boolValue ?? false
-        s.liked = (d["liked"] as? NSNumber)?.boolValue ?? false
-        s.canLike = (d["canLike"] as? NSNumber)?.boolValue ?? false
-        s.shuffle = (d["shuffle"] as? NSNumber)?.boolValue ?? false
-        s.canShuffle = (d["canShuffle"] as? NSNumber)?.boolValue ?? false
-        keepShuffle(&s)
-        if let o = siteLike, !o.apply(to: &s) { siteLike = nil }
-        Optimistic.merge(&s, current: state, expect: &expectPlaying, until: expectUntil, skipUntil: skipUntil, now: Date())
-        guard s != state else { return }
-        state = s
-        publish(s)
-        onChange?(s)
+        siteReported(d)
     }
 
-    // MARK: Swift -> JS
+    /// One report of the site's player (bridge.js). Anything else the page posts is ignored.
+    func siteReported(_ d: [String: Any]) {
+        if !volumeSynced {
+            volumeSynced = true                        // the page is alive: its sound goes to zero
+            silenceSite()
+        }
+        let playing = (d["playing"] as? NSNumber)?.boolValue ?? false
+        let url = (d["url"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
+        let a = SiteGuard.decide(sitePlaying: playing, siteTrack: url, appTrack: playsInApp ? state.trackURL : nil,
+                                 appPlaying: state.playing, siteVisible: siteVisible())
+        if a.pauseSite { silenceSite() }
+        if a.resumeApp { send(.play) }
+        if let u = a.handOver { handOver(u) }
+    }
 
+    // MARK: Commands
+
+    /// A command of the user (the player bar, the mini player, the menu, media keys).
     func send(_ command: PlayerCommand) {
-        if let native, native.active {
-            switch command {
-            case .play: native.play()
-            case .pause: native.pause()
-            case .toggle: native.toggle()
-            case .next: native.next()
-            case .previous: native.previous()
-            }
-            return
-        }
-        webView?.evaluateJavaScript("window.__cumulus && window.__cumulus.command('\(command.rawValue)')",
-                                    completionHandler: nil)
-        // Show the result at once; the page confirms within a moment (stage 20, response).
-        guard state.hasTrack else { return }
-        let now = Date()
         switch command {
-        case .toggle, .play, .pause:
-            let target = command == .toggle ? !state.playing : command == .play
-            guard target != state.playing else { return }
-            expectPlaying = target
-            expectUntil = now.addingTimeInterval(Optimistic.window)
-            state.playing = target
-            resync(after: Optimistic.window + 0.1)
-        case .next, .previous:
-            skipUntil = now.addingTimeInterval(Optimistic.skipWindow)
-            state.skipping = true
-            resync(after: Optimistic.skipWindow + 0.1)
+        case .play: userPlays()
+        case .toggle: if !state.playing { userPlays() }
+        case .next, .previous: userPlays(); sleep.userChangesTrack(within: 5)
+        case .pause: break
+        }
+        perform(command)
+    }
+
+    /// The user starts something: a finishing sleep timer lets go, "end of track" means the new track.
+    private func userStarts() { userPlays(); sleep.userChangesTrack(within: 40) }
+    private func userPlays() { sleepStopped = false; sleep.userPlays() }
+
+    private func perform(_ command: PlayerCommand) {
+        guard let native, native.active else { return }      // nothing started yet: nothing to control (the site never plays)
+        switch command {
+        case .play: native.play()
+        case .pause: native.pause()
+        case .toggle: native.toggle()
+        case .next: native.next()
+        case .previous: native.previous()
         }
     }
 
-    // Optimistic play/pause and skip: what the bar shows until the page confirms.
-    private var expectPlaying: Bool?
-    private var expectUntil = Date.distantPast
-    private var skipUntil = Date.distantPast
-    private var resyncTask: Task<Void, Never>?
-
-    /// When the page has not confirmed in time, ask it for its real state again (the bar rolls back).
-    private func resync(after seconds: Double) {
-        resyncTask?.cancel()
-        resyncTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard let self, !Task.isCancelled else { return }
-            self.expectPlaying = nil
-            if self.state.skipping { self.state.skipping = false }
-            self.webView?.evaluateJavaScript("window.__cumulus && window.__cumulus.resend()", completionHandler: nil)
-        }
-    }
-
-    private var actionAllowedUntil = Date.distantPast
-
-    /// Seek to a fraction (0...1) of the current track: a real click on the hidden site player's progress bar.
+    /// Seek to a fraction (0...1) of the current track.
     func seek(to fraction: Double) {
-        if let native, native.active { native.seek(toFraction: fraction); return }
-        guard state.duration > 0 else { return }
-        let f = min(1, max(0, fraction))
-        state.position = f * state.duration          // move the bar at once; the page confirms within a second
-        runPlayerAction("window.__cumulus ? window.__cumulus.seekTo(\(f)) : 'no_bridge'", name: "seek")
+        guard let native, native.active else { return }
+        native.seek(toFraction: fraction)
     }
 
-    /// Like / unlike the current track: a real click on the hidden site player's like button.
+    /// Like / unlike the current track (written to the account through SoundCloud's API).
     func toggleLike() {
-        if playsInApp { native?.toggleLike(); return }
-        if toggleSiteLike() { return }
-        state.liked.toggle()                         // optimistic; the page's state overrides it within a second
-        runPlayerAction("window.__cumulus ? window.__cumulus.toggleLike() : 'no_bridge'", name: "like")
-    }
-
-    /// While the site's player owns the bar the like is written through the API as well (the click on the hidden site button
-    /// fails with "covered" on the site's newer layout). The heart changes at once and goes back if the site refuses.
-    /// False when the track or the API is not known: the old click is used then.
-    private func toggleSiteLike() -> Bool {
-        guard let api = nativeApi, let store = likeStore, let url = state.trackURL else { return false }
-        if siteLikeBusy { return true }
-        siteLikeBusy = true
-        let want = !state.liked
-        siteLike = LikeOverride(url: url, liked: want)
-        state.liked = want
-        Task { @MainActor [weak self] in
-            do {
-                let track: Track
-                if let c = self?.siteTrackCache, c.url == url { track = c.track }
-                else {
-                    guard let t = try await api.resolveTrack(url) else { throw SCApi.ApiError.badResponse }
-                    self?.siteTrackCache = (url, t)
-                    track = t
-                }
-                try await api.setLike(trackId: track.id, on: want)
-                store.set(track.id, on: want)
-                self?.onLikeChanged?(track, want)
-            } catch {
-                guard let self else { return }
-                NSLog("[SoundQuar] like through the API failed: %@", String(describing: error))
-                if self.state.trackURL == url { self.siteLike = LikeOverride(url: url, liked: !want); self.state.liked = !want }
-                self.show(want ? "Не удалось поставить лайк." : "Не удалось убрать лайк.", for: 5)
-            }
-            self?.siteLikeBusy = false
-        }
-        return true
+        guard let native, native.active else { return }
+        native.toggleLike()
     }
 
     // MARK: Shuffle
 
-    /// What the user chose in SoundQuar (off unless they turned it on): the site keeps its own setting
-    /// between visits, so it is brought back to this whenever it differs.
+    /// What the user chose in SoundQuar (off unless they turned it on). Kept between launches.
     private(set) var shuffleWanted = UserDefaults.standard.bool(forKey: "shuffle")
-    private var shuffleExpectUntil = Date.distantPast
-    private var shuffleTries = 0
-    private var shuffleRetryAfter = Date.distantPast
 
     func setShuffle(_ on: Bool) {
         shuffleWanted = on
         UserDefaults.standard.set(on, forKey: "shuffle")
-        shuffleTries = 0
-        if let native, native.active { native.setShuffle(on); return }
-        applyShuffle()
+        native?.setShuffle(on)
     }
 
-    private func applyShuffle() {
-        shuffleExpectUntil = Date().addingTimeInterval(2)
-        shuffleRetryAfter = Date().addingTimeInterval(4)
-        shuffleTries += 1
-        if state.shuffle != shuffleWanted { state.shuffle = shuffleWanted }   // shown at once
-        runPlayerAction("window.__cumulus && window.__cumulus.setShuffle ? window.__cumulus.setShuffle(\(shuffleWanted)) : 'no_bridge'",
-                        name: "shuffle")
-    }
+    // MARK: Notice
 
-    /// A fresh report from the page: shows the chosen setting while the site catches up, and puts the
-    /// site back to it when it differs (at most 3 tries in a row, so a site that refuses is not clicked forever).
-    private func keepShuffle(_ s: inout TrackState) {
-        guard s.canShuffle else { return }
-        if s.shuffle == shuffleWanted { shuffleTries = 0; return }
-        if Date() < shuffleExpectUntil { s.shuffle = shuffleWanted; return }
-        guard shuffleTries < 3, Date() >= shuffleRetryAfter else { return }
-        Task { @MainActor [weak self] in self?.applyShuffle() }
-        s.shuffle = shuffleWanted
-    }
-
-    private func runPlayerAction(_ script: String, name: String) {
-        guard let webView else { return }
-        actionAllowedUntil = Date().addingTimeInterval(1.5)
-        webView.evaluateJavaScript(script) { [weak self] result, error in
-            Task { @MainActor in
-                let code = (result as? String) ?? (error.map { "js_error: \(Self.brief($0))" } ?? "no_result")
-                guard code != "ok", let self else { return }
-                self.actionAllowedUntil = .distantPast
-                NSLog("[SoundQuar] %@ failed: %@", name, String(code.prefix(120)))
-                Self.appendDiagnostics("\(name) \(code)")
-                let what = name == "seek" ? "перемотать" : name == "shuffle" ? "переключить перемешивание" : "поставить лайк"
-                self.show("Не удалось \(what) (\(code.split(separator: " ").first ?? "")).", for: 5)
-            }
-        }
-    }
-
-    /// Short message shown over the player area ("Запускаю…", or why starting failed).
+    /// Short message shown over the player area ("Запускаю…", a skipped track, a preview).
     private(set) var notice: String? { didSet { if presence.notice != notice { presence.notice = notice } } }
-
-    private var pendingURL: URL?
-    private var pendingFallback: ((URL) -> Void)?
-    private var playToken = 0
-
-    /// Opens a soundcloud.com track or playlist inside the site and presses its Play button.
-    /// The page reports back with a result code (it survives full page loads). `fallback` is called with
-    /// the URL when automatic start fails, so the page is simply opened for the user.
-    func play(_ url: URL?, fallback: @escaping (URL) -> Void) {
-        guard let url, let host = url.host, host.hasSuffix("soundcloud.com") else { return }
-        playlistToken += 1
-        native?.deactivate()                             // the site plays this one
-        guard let webView else { NSLog("[SoundQuar] play: no web view"); fallback(url); return }
-
-        playToken += 1
-        let token = playToken
-        pendingURL = url
-        pendingFallback = fallback
-        show("Запускаю…", for: 30)
-
-        let script = "window.__cumulus ? window.__cumulus.playUrl(\(Self.jsLiteral(url.absoluteString))) : 'no_bridge'"
-        webView.evaluateJavaScript(script) { [weak self] result, error in
-            Task { @MainActor in
-                guard let self, token == self.playToken, self.pendingURL != nil else { return }
-                if let error {
-                    self.failPlay("js_error: \(Self.brief(error))")
-                } else if (result as? String) != "queued" {
-                    self.failPlay((result as? String) ?? "no_result")
-                }
-            }
-        }
-        Task { @MainActor [weak self] in          // safety net: the page never answered
-            // Page side: up to 14 s to find the button (24 s for a row of a long playlist) + 6.3 s to confirm.
-            try? await Task.sleep(nanoseconds: 38_000_000_000)
-            guard let self, token == self.playToken, self.pendingURL != nil else { return }
-            self.failPlay("timeout")
-        }
-    }
-
-    /// A real mouse click (the page sees it as trusted) at a point of the site, in CSS pixels of the web
-    /// view. Sent straight to the web view, so it works while a native page covers the site. Callers allow it only
-    /// while the user's own action is pending (a play request, or seek/like within 1.5 s), so the page
-    /// cannot click on its own.
-    private func clickInPage(x: Double, y: Double) {
-        guard let wv = webView, let win = wv.window else { return }
-        let zoom = wv.pageZoom > 0 ? Double(wv.pageZoom) * Double(wv.magnification) : 1
-        let px = x * zoom, py = y * zoom
-        guard px >= 0, py >= 0, px <= Double(wv.bounds.width), py <= Double(wv.bounds.height) else { return }
-        let inView = NSPoint(x: px, y: wv.isFlipped ? py : Double(wv.bounds.height) - py)
-        let inWindow = wv.convert(inView, to: nil)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            guard let e = NSEvent.mouseEvent(with: type, location: inWindow, modifierFlags: [],
-                                             timestamp: ProcessInfo.processInfo.systemUptime,
-                                             windowNumber: win.windowNumber, context: nil,
-                                             eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
-            if type == .leftMouseDown { wv.mouseDown(with: e) } else { wv.mouseUp(with: e) }
-        }
-    }
-
-    private func handlePlayResult(_ code: String) {
-        guard pendingURL != nil else { return }
-        NSLog("[SoundQuar] play result: %@", String(code.prefix(60)))   // a result code, never an address
-        if code == "started" || code == "already_playing" {
-            pendingURL = nil; pendingFallback = nil
-            show(nil, for: 0)
-        } else {
-            failPlay(code)
-        }
-    }
-
-    private func failPlay(_ code: String) {
-        guard let url = pendingURL, let fallback = pendingFallback else { return }
-        pendingURL = nil; pendingFallback = nil
-        NSLog("[SoundQuar] play failed: %@", String(code.prefix(160)))
-        Self.appendDiagnostics(code)
-        let short = code.split(separator: " ").first.map(String.init) ?? code
-        show("Не удалось запустить автоматически (\(short)). Открываю страницу на сайте.", for: 8)
-        fallback(url)
-    }
-
-    /// Full failure details (class names, labels, sizes; never page text or addresses), only while the
-    /// debug option in Settings is on.
-    private static func appendDiagnostics(_ code: String) {
-        guard ApiDebugLog.enabled else { return }
-        let url = ApiDebugLog.logURL.deletingLastPathComponent().appendingPathComponent("play-diagnostics.log")
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let line = "\(ISO8601DateFormatter().string(from: Date())) \(code)\n"
-        if let h = try? FileHandle(forWritingTo: url) {
-            h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
-        } else {
-            try? line.write(to: url, atomically: true, encoding: .utf8)
-        }
-    }
-
-    private static func brief(_ error: Error) -> String {
-        let ns = error as NSError
-        let text = (ns.userInfo["WKJavaScriptExceptionMessage"] as? String) ?? ns.localizedDescription
-        return String(text.prefix(90))
-    }
-
-    private static func jsLiteral(_ s: String) -> String {
-        guard let d = try? JSONSerialization.data(withJSONObject: [s]), let j = String(data: d, encoding: .utf8) else { return "\"\"" }
-        return String(j.dropFirst().dropLast())
-    }
 
     private func show(_ text: String?, for seconds: Double) {
         notice = text

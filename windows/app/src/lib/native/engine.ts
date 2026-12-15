@@ -8,6 +8,8 @@ export interface EngineEvent {
 
 export interface EnginePort {
   load(url: string, startAt: number, autoplay: boolean): Promise<void>;
+  /** The next track starts under the end of the current one and the current one fades out (the engine decides when). Rejects when it cannot: the current track is then untouched. */
+  crossfade(url: string, seconds: number): Promise<void>;
   play(): Promise<void>;
   pause(): Promise<void>;
   seek(seconds: number): Promise<void>;
@@ -30,6 +32,7 @@ export function tauriEngine(): EnginePort {
   };
   return {
     load: (url, startAt, autoplay) => call('engine_load', { url, startAt, autoplay }),
+    crossfade: (url, seconds) => call('engine_crossfade', { url, seconds }),
     play: () => call('engine_play'),
     pause: () => call('engine_pause'),
     seek: (seconds) => call('engine_seek', { seconds }),
