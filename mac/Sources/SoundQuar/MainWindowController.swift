@@ -11,6 +11,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     let themes = ThemeManager()
     let navigation = NavigationModel()
     let mini = MiniPlayer()
+    let updates = UpdateController()
     private let apiLog = ApiDebugLog()
     let api = SCApi()
     lazy var library = LibraryModel(api: api)
@@ -60,7 +61,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         navigation.playlists = playlist
         api.attach(to: webView)
         window.contentView = NSHostingView(rootView: RootView(
-            nav: navigation, theme: themes, webView: webView, api: api, library: library, catalog: catalog, home: home, playlist: playlist, player: nowPlaying, presence: nowPlaying.presence, mini: mini,
+            nav: navigation, theme: themes, webView: webView, api: api, library: library, catalog: catalog, home: home, playlist: playlist, player: nowPlaying, presence: nowPlaying.presence, mini: mini, updates: updates,
             motion: motion, ambience: ambience, pulse: pulse,
             onDiscordChange: { (NSApp.delegate as? AppDelegate)?.applyDiscordSettings() },
             onDebugChange: { [weak self] in
@@ -77,6 +78,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         webView.underPageBackgroundColor = NSColor(hex: SQDesign.tokens.contentBottom)
         // The site ignores the mouse while a native page covers it (no stray tooltips or cursors).
         pageWatch = navigation.$page.combineLatest(mini.$cardOpen).sink { [weak self] page, card in self?.webView.passive = page != .web || card }
+        updates.isPlaying = { [weak self] in self?.nowPlaying.state.playing ?? false }
+        updates.stopPlayback = { [weak self] in self?.nowPlaying.send(.pause) }
         mini.showMain = { [weak self] in self?.show() }
         mini.snapshot = { [weak self] done in
             guard let self, let view = self.window.contentView else { done(nil); return }

@@ -7,6 +7,7 @@ struct SettingsPage: View {
     // Not observed: pages only call it. Observing it re-drew every kept page on each page switch (2026-11-27).
     let nav: NavigationModel
     @ObservedObject var mini: MiniPlayer
+    @ObservedObject var updates: UpdateController
     @EnvironmentObject private var motion: MotionGate
     let api: SCApi
     @State private var cacheCleared = false
@@ -15,12 +16,12 @@ struct SettingsPage: View {
     var onDebugChange: () -> Void
 
     @State private var discordEnabled = Prefs.discordEnabled
-    @State private var discordID = Prefs.discordClientID
     @State private var debugApi = ApiDebugLog.enabled
     @State private var continueAfterList = Prefs.continueAfterList
     @State private var crossfade = Prefs.crossfadeSeconds
     @State private var miniOnTop = Prefs.miniOnTop
     @State private var miniHotKey = Prefs.miniHotKey
+    @State private var updateChecks = Prefs.updateChecks
     @State private var dataCheck = ""
     @State private var checking = false
 
@@ -35,6 +36,7 @@ struct SettingsPage: View {
                 cssCard
                 miniCard
                 discordCard
+                updatesCard
                 advancedCard
             }
             .padding(.horizontal, 36)
@@ -237,39 +239,14 @@ struct SettingsPage: View {
 
     private var discordCard: some View {
         SettingsCard(title: "DISCORD", symbol: "bubble.left.and.bubble.right", accent: accent) {
-            VStack(alignment: .leading, spacing: 18) {
-                SettingRow(title: "Показывать, что я слушаю",
-                           detail: "Название, автор и таймер трека в вашей активности Discord. На паузе статус пропадает.",
-                           accent: accent) {
-                    Toggle("", isOn: $discordEnabled)
-                        .onChange(of: discordEnabled) { _, v in
-                            Prefs.discordEnabled = v
-                            onDiscordChange()
-                        }
-                }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    fieldLabel("Application ID")
-                    HStack(spacing: 10) {
-                        TextField("", text: $discordID,
-                                  prompt: Text("Например 123456789012345678").foregroundColor(Palette.textMuted))
-                            .textFieldStyle(.plain)
-                            .foregroundStyle(Palette.textPrimary)
-                            .padding(.horizontal, 16)
-                            .frame(height: 40)
-                            .background(Capsule().fill(Palette.surface.opacity(0.75)))
-                            .overlay(Capsule().stroke(Palette.ink.opacity(0.07), lineWidth: 1))
-                            .onSubmit(applyDiscord)
-                        PillButton(title: "Применить", symbol: "checkmark", accent: accent, filled: true, action: applyDiscord)
+            SettingRow(title: "Показывать в Discord",
+                       detail: "Название, автор, обложка и таймер трека в вашей активности Discord: «Слушает SoundQuar». Нужно, чтобы приложение Discord было запущено на этом Mac и показ активности был включён в настройках самого Discord. На паузе статус пропадает, после выключения убирается сразу. Данные уходят только в Discord на этом Mac.",
+                       accent: accent) {
+                Toggle("", isOn: $discordEnabled)
+                    .onChange(of: discordEnabled) { _, v in
+                        Prefs.discordEnabled = v
+                        onDiscordChange()
                     }
-                    Text("Создайте бесплатное приложение на портале разработчиков Discord (его имя будет показано в статусе) и вставьте его Application ID. Приложение Discord должно быть запущено. Данные уходят только в локальный Discord.")
-                        .font(.sq(12.5)).foregroundStyle(Palette.textMuted)
-                    Link(destination: URL(string: "https://discord.com/developers/applications")!) {
-                        Label("Открыть портал разработчиков", systemImage: "arrow.up.right")
-                            .font(.sq(13, .medium))
-                            .foregroundStyle(accent)
-                    }
-                }
             }
         }
     }
@@ -279,12 +256,28 @@ struct SettingsPage: View {
         crossfade = Prefs.crossfadeSeconds
     }
 
-    private func applyDiscord() {
-        Prefs.discordClientID = discordID
-        onDiscordChange()
-    }
-
     // MARK: Advanced
+
+    private var updatesCard: some View {
+        SettingsCard(title: "ОБНОВЛЕНИЯ", symbol: "arrow.down.circle", accent: accent) {
+            VStack(alignment: .leading, spacing: 18) {
+                SettingRow(title: "Проверять обновления",
+                           detail: "При запуске и раз в 6 часов SoundQuar смотрит на GitHub, вышла ли новая версия. Тогда вверху окна появится кнопка «Доступно обновление». Ставится только по нажатию и только с проверенной подписью. О тебе ничего не отправляется.",
+                           accent: accent) {
+                    Toggle("", isOn: $updateChecks)
+                        .onChange(of: updateChecks) { _, v in updates.setEnabled(v) }
+                }
+                SettingRow(title: "Версия \(updates.current?.description ?? "неизвестна")",
+                           detail: updates.checking ? "Проверяю…" : (updates.manualResult ?? (updates.offer.map { "Доступно обновление \($0.version)." } ?? "Проверить, вышла ли новая версия.")),
+                           accent: accent) {
+                    PillButton(title: "Проверить сейчас", symbol: "arrow.clockwise", accent: accent, filled: false) {
+                        Task { await updates.check(manual: true) }
+                    }
+                    .disabled(updates.checking || updates.busy)
+                }
+            }
+        }
+    }
 
     private var advancedCard: some View {
         SettingsCard(title: "ДОПОЛНИТЕЛЬНО", symbol: "wrench.and.screwdriver", accent: accent) {

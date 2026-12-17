@@ -16,6 +16,7 @@ mod playdiag;
 mod rules;
 mod sitestyle;
 mod tray;
+mod updater;
 mod window;
 
 use rules::build_call;
@@ -141,7 +142,8 @@ fn discord_update(discord: State<'_, discord::Discord>, info: discord::DiscordIn
     discord.update(info);
 }
 
-/// Turns the Discord status on or off and sets the Application ID (not a secret).
+/// Turns the Discord status on or off and sets the Application ID (not a secret): SoundQuar's own, built into the interface
+/// (app/src/lib/discord.ts), or one an older version saved.
 #[tauri::command]
 fn discord_config(discord: State<'_, discord::Discord>, enabled: bool, client_id: String) {
     discord.configure(enabled, client_id);
@@ -376,7 +378,10 @@ pub fn run() {
         .manage(sitestyle::SiteStyle::default())
         .manage(engine::NativeEngine::default())
         .manage(mini::MiniState::default())
-        .invoke_handler(tauri::generate_handler![sq_post, site_call, set_close_to_tray, media_update, discord_update, discord_config, site_style, custom_css_read, custom_css_write, reveal_file, play_diag, api_log_set, engine::engine_load, engine::engine_crossfade, engine::engine_play, engine::engine_pause, engine::engine_seek, engine::engine_volume, engine::engine_stop, mini_open, mini_close, mini_back, mini_config, site_eval, site_navigate, site_show])
+        .manage(updater::PendingUpdate::default())
+        // Updates (updater.rs): the address and the public key are in tauri.conf.json → plugins.updater
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![sq_post, site_call, set_close_to_tray, media_update, discord_update, discord_config, site_style, custom_css_read, custom_css_write, reveal_file, play_diag, api_log_set, engine::engine_load, engine::engine_crossfade, engine::engine_play, engine::engine_pause, engine::engine_seek, engine::engine_volume, engine::engine_stop, mini_open, mini_close, mini_back, mini_config, site_eval, site_navigate, site_show, updater::update_check, updater::update_install])
         .setup(|app| {
             create_site_window(app.handle())?;
             tray::create(app.handle())?;

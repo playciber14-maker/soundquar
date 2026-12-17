@@ -34,17 +34,22 @@ enum Prefs {
         set { d.set(newValue.map { [Double($0.x), Double($0.y)] }, forKey: "miniOrigin") }
     }
 
+    /// The Discord status ("Listening to SoundQuar"). On by default.
     static var discordEnabled: Bool {
-        get { d.object(forKey: "discordEnabled") as? Bool ?? true }
+        get { DiscordConfig.enabled(d.object(forKey: "discordEnabled")) }
         set { d.set(newValue, forKey: "discordEnabled") }
     }
 
-    /// Discord Application ID (not a secret). Can also be given via CUMULUS_DISCORD_APP_ID.
+    /// Look for a new SoundQuar version at start and every 6 hours (Update/UpdateController). On by default.
+    static var updateChecks: Bool {
+        get { d.object(forKey: "updateChecks") as? Bool ?? true }
+        set { d.set(newValue, forKey: "updateChecks") }
+    }
+
+    /// Discord Application ID (not a secret): the built-in one (`DiscordConfig`), unless an older version saved the user's
+    /// own one (no longer editable in the app) or CUMULUS_DISCORD_APP_ID gives one.
     static var discordClientID: String {
-        get {
-            let v = d.string(forKey: "discordClientID") ?? ""
-            return v.isEmpty ? (ProcessInfo.processInfo.environment["CUMULUS_DISCORD_APP_ID"] ?? "") : v
-        }
-        set { d.set(newValue.trimmingCharacters(in: .whitespaces), forKey: "discordClientID") }
+        DiscordConfig.resolve(stored: d.string(forKey: "discordClientID"),
+                              env: ProcessInfo.processInfo.environment["CUMULUS_DISCORD_APP_ID"])
     }
 }

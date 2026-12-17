@@ -20,6 +20,7 @@ struct RootView: View {
     let player: NowPlayingBridge
     @ObservedObject var presence: PlayerPresence
     let mini: MiniPlayer
+    let updates: UpdateController
     let motion: MotionGate
     @ObservedObject var ambience: Ambience
     let pulse: PulseClock
@@ -66,7 +67,7 @@ struct RootView: View {
         HStack(spacing: 0) {
             Color.clear.frame(width: SidebarView.railWidth)
             VStack(spacing: 0) {
-                TopBarView(nav: nav, theme: theme)
+                TopBarView(nav: nav, theme: theme, updates: updates)
                 ZStack {
                     // The site stays loaded (music keeps playing) while a native page is shown.
                     // It is covered by the native page's opaque background instead of being made
@@ -103,7 +104,7 @@ struct RootView: View {
                                      bottomInset: presence.hasTrack ? PlayerBar.height + 22 : 0)
                     }
                     pageLayer(.settings) {
-                        SettingsPage(theme: theme, nav: nav, mini: mini, api: api, bottomInset: presence.hasTrack ? PlayerBar.height + 22 : 0,
+                        SettingsPage(theme: theme, nav: nav, mini: mini, updates: updates, api: api, bottomInset: presence.hasTrack ? PlayerBar.height + 22 : 0,
                                      onDiscordChange: onDiscordChange, onDebugChange: onDebugChange)
                     }
                     }

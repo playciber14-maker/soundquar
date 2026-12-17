@@ -318,8 +318,14 @@ enum PreviewRenderer {
         ambience.waveformFor = { _ in URL(string: "https://\(PreviewFixtures.host)/wave/0.json") }
         ambience.update(PreviewFixtures.playing)
         let mini = MiniPlayer()
+        let updates = UpdateController(current: AppVersion("0.9.0"), key: nil, fetch: { Data() })
+        // SQ_PREVIEW_UPDATE=1 draws the "update available" button in the top bar
+        if ProcessInfo.processInfo.environment["SQ_PREVIEW_UPDATE"] == "1", let v = AppVersion("0.9.1") {
+            updates.showPreview(UpdateOffer(version: v, notes: "Пример заметок к версии.", url: URL(string: "https://github.com/x")!,
+                                            sha256: String(repeating: "0", count: 64), size: 1, signature: Data(count: 64)))
+        }
         let root = RootView(nav: nav, theme: theme, webView: webView, api: api, library: library,
-                            catalog: catalog, home: home, playlist: playlist, player: player, presence: player.presence, mini: mini, motion: motion, ambience: ambience, pulse: pulse,
+                            catalog: catalog, home: home, playlist: playlist, player: player, presence: player.presence, mini: mini, updates: updates, motion: motion, ambience: ambience, pulse: pulse,
                             onDiscordChange: {}, onDebugChange: {})
         let origin = onScreen ? NSPoint(x: 40, y: 40) : NSPoint(x: -30_000, y: -30_000)
         let window = NSWindow(contentRect: NSRect(origin: origin, size: size),

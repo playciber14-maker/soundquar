@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { discordInfoOf, isValidClientId, loadDiscord, saveDiscord, syncDiscord } from './discord';
+import { DEFAULT_DISCORD_ID, discordInfoOf, isValidClientId, loadDiscord, resolveClientId, saveDiscordEnabled, syncDiscord } from './discord';
 import { EMPTY_STATE, type SiteState } from './player';
 import { PlayerStore, type KeyValue, type Transport } from './store';
 import type { ClockState, PlayerView } from './store';
@@ -14,14 +14,45 @@ describe('settings', () => {
     expect(isValidClientId('12ab')).toBe(false);
     expect(isValidClientId('https://discord.com/developers/applications')).toBe(false);
   });
-  test('on by default with no id; the choice is remembered; broken storage is fine', () => {
+  test('the built-in id is SoundQuar\'s own and valid', () => {
+    expect(DEFAULT_DISCORD_ID).toBe('1575491386831282238');
+    expect(isValidClientId(DEFAULT_DISCORD_ID)).toBe(true);
+  });
+  test('on by default with the built-in id; nothing to type', () => {
+    expect(loadDiscord(mem())).toEqual({ enabled: true, clientId: DEFAULT_DISCORD_ID });
+  });
+  test('an id saved by an older version wins, trimmed', () => {
     const kv = mem();
-    expect(loadDiscord(kv)).toEqual({ enabled: true, clientId: '' });
-    saveDiscord(kv, false, ' 123456789012345678 ');
+    kv.set('sq.discordId', ' 123456789012345678 ');
+    expect(loadDiscord(kv)).toEqual({ enabled: true, clientId: '123456789012345678' });
+  });
+  test('an empty or broken saved id falls back to the built-in one', () => {
+    for (const bad of ['', '   ', '12ab', '12345', 'https://discord.com/developers/applications', '1234567890123456789012345']) {
+      const kv = mem();
+      kv.set('sq.discordId', bad);
+      expect(loadDiscord(kv).clientId).toBe(DEFAULT_DISCORD_ID);
+      expect(resolveClientId(bad)).toBe(DEFAULT_DISCORD_ID);
+    }
+    expect(resolveClientId(null)).toBe(DEFAULT_DISCORD_ID);
+    expect(resolveClientId(undefined)).toBe(DEFAULT_DISCORD_ID);
+  });
+  test('the switch is remembered and leaves a saved id alone', () => {
+    const kv = mem();
+    kv.set('sq.discordId', '123456789012345678');
+    saveDiscordEnabled(kv, false);
     expect(loadDiscord(kv)).toEqual({ enabled: false, clientId: '123456789012345678' });
+    expect(kv.get('sq.discordId')).toBe('123456789012345678');
+    saveDiscordEnabled(kv, true);
+    expect(loadDiscord(kv).enabled).toBe(true);
+    const fresh = mem();
+    saveDiscordEnabled(fresh, false);
+    expect(fresh.get('sq.discordId')).toBeNull();
+    expect(loadDiscord(fresh)).toEqual({ enabled: false, clientId: DEFAULT_DISCORD_ID });
+  });
+  test('broken storage is fine: on, with the built-in id', () => {
     const bad: KeyValue = { get: () => { throw new Error('x'); }, set: () => { throw new Error('x'); } };
-    expect(loadDiscord(bad)).toEqual({ enabled: true, clientId: '' });
-    expect(() => saveDiscord(bad, true, '1')).not.toThrow();
+    expect(loadDiscord(bad)).toEqual({ enabled: true, clientId: DEFAULT_DISCORD_ID });
+    expect(() => saveDiscordEnabled(bad, true)).not.toThrow();
   });
 });
 

@@ -8,7 +8,7 @@ enum SelfTest {
     private static var failures = 0
     private static var checks = 0
 
-    private static func check(_ ok: Bool, _ message: String) {
+    static func check(_ ok: Bool, _ message: String) {
         checks += 1
         if !ok { failures += 1; print("FAIL: \(message)") }
     }
@@ -509,9 +509,103 @@ enum SelfTest {
         MainActor.assumeIsolated { coverSwitchCheck() }
         MainActor.assumeIsolated { siteBridgeCheck() }
         MainActor.assumeIsolated { siteGuardCheck() }
+        discordCheck()
+        MainActor.assumeIsolated { updateCheck() }
 
         print(failures == 0 ? "SELFTEST OK (\(checks) checks)" : "SELFTEST FAILED: \(failures) of \(checks) checks")
         return failures == 0 ? 0 : 1
+    }
+
+    // MARK: Discord (0.8.1: the built-in Application ID)
+
+    /// Pure rules, then the real `DiscordPresence` against a pretend Discord in a folder of its own. The Mac's settings
+    /// are neither read nor written here, and the real Discord is never reached.
+    private static func discordCheck() {
+        let def = DiscordConfig.defaultClientID, own = "123456789012345678", env = "987654321098765432"
+        check(def == "1575491386831282238" && DiscordConfig.isValid(def), "discord: the built-in Application ID is valid")
+        check(DiscordConfig.resolve(stored: nil, env: nil) == def, "discord: nothing saved: the built-in ID")
+        check(DiscordConfig.resolve(stored: own, env: nil) == own, "discord: an ID saved by an older version wins")
+        check(DiscordConfig.resolve(stored: " \(own) ", env: env) == own, "discord: the saved ID beats the environment, trimmed")
+        for bad in ["", "   ", "12ab", "12345", "https://discord.com/developers/applications", "１２３４５６７８９０１２３４５６７８", "1234567890123456789012345"] {
+            check(DiscordConfig.resolve(stored: bad, env: nil) == def, "discord: a broken saved ID is ignored: '\(bad)'")
+        }
+        check(DiscordConfig.resolve(stored: nil, env: env) == env, "discord: CUMULUS_DISCORD_APP_ID still works")
+        check(DiscordConfig.resolve(stored: "", env: "nope") == def, "discord: a broken environment ID is ignored")
+        check(DiscordConfig.enabled(nil), "discord: on by default")
+        check(!DiscordConfig.enabled(false) && DiscordConfig.enabled(true), "discord: the switch is kept")
+
+        var s = TrackState()
+        s.title = "Song"; s.artist = "Art"; s.duration = 200; s.position = 50; s.playing = true
+        s.artworkURL = URL(string: "https://i1.sndcdn.com/a.jpg"); s.trackURL = URL(string: "https://soundcloud.com/art/song")
+        var paused = s; paused.playing = false
+        check(DiscordPresence.wantsActivity(enabled: true, clientID: def, track: s), "discord: a playing track is shown")
+        check(!DiscordPresence.wantsActivity(enabled: false, clientID: def, track: s), "discord: switched off: nothing")
+        check(!DiscordPresence.wantsActivity(enabled: true, clientID: "", track: s), "discord: no ID: nothing")
+        check(!DiscordPresence.wantsActivity(enabled: true, clientID: "nope", track: s), "discord: a broken ID: nothing")
+        check(!DiscordPresence.wantsActivity(enabled: true, clientID: def, track: paused), "discord: paused: nothing")
+        check(!DiscordPresence.wantsActivity(enabled: true, clientID: def, track: TrackState()), "discord: no track: nothing")
+        check(!DiscordPresence.wantsActivity(enabled: true, clientID: def, track: nil), "discord: nothing reported yet: nothing")
+
+        let a = DiscordPresence.activity(for: s, start: 1000)
+        check((a["type"] as? Int) == 2, "discord: shown as Listening to (type 2)")
+        check((a["details"] as? String) == "Song" && (a["state"] as? String) == "Art", "discord: title and artist")
+        check((a["timestamps"] as? [String: Int]) == ["start": 1000, "end": 1200], "discord: the timer runs to the end of the track")
+        check((a["assets"] as? [String: String])?["large_image"] == "https://i1.sndcdn.com/a.jpg", "discord: the cover")
+        check(((a["buttons"] as? [[String: String]])?.first?["url"]) == "https://soundcloud.com/art/song", "discord: the button links the track")
+        var bare = s; bare.artist = ""; bare.duration = 0; bare.artworkURL = nil; bare.trackURL = nil
+        let b = DiscordPresence.activity(for: bare, start: 5)
+        check(b["state"] == nil && b["assets"] == nil && b["buttons"] == nil && (b["timestamps"] as? [String: Int]) == ["start": 5],
+              "discord: without artist, cover, link and length only what is known is sent")
+
+        // The player reports the position twice a second (NativePlayer); these feed it the same way.
+        func play(_ p: DiscordPresence, _ seconds: Double, _ st: TrackState, until done: () -> Bool = { false }) {
+            var t = st
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end, !done() { p.update(t); Thread.sleep(forTimeInterval: 0.5); t.position += 0.5 }
+        }
+        func wait(_ seconds: Double, until done: () -> Bool) {
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end, !done() { Thread.sleep(forTimeInterval: 0.05) }
+        }
+
+        guard let fake = FakeDiscord() else { check(false, "discord: the pretend Discord did not start"); return }
+        defer { fake.stop() }
+        let lastCleared = { fake.activities.last.map { $0 == nil } ?? false }
+        let lastShown = { fake.activities.last.map { $0 != nil } ?? false }
+        let p = DiscordPresence(socketDir: fake.dir)
+        p.configure(enabled: DiscordConfig.enabled(nil), clientID: DiscordConfig.resolve(stored: nil, env: nil))
+        play(p, 6, s, until: lastShown)
+        let shown = fake.activities.compactMap { $0 }.first
+        check(shown != nil, "discord: a playing track is shown while the position keeps changing (\(fake.activities.count) sent)")
+        check(fake.clientIDs.first == def, "discord: the handshake carries the built-in Application ID (\(fake.clientIDs))")
+        check((shown?["type"] as? Int) == 2 && (shown?["details"] as? String) == "Song", "discord: the sent status is Listening to, with the title")
+        p.update(paused)
+        wait(3, until: lastCleared)
+        check(lastCleared(), "discord: pausing clears the status")
+        play(p, 6, s, until: lastShown)
+        check(lastShown(), "discord: playing again shows it again")
+        p.configure(enabled: false, clientID: def)
+        wait(2, until: lastCleared)
+        check(lastCleared(), "discord: switching off clears the status at once")
+        let sent = fake.activities.count, conns = fake.connections
+        play(p, 2.5, s)
+        check(fake.activities.count == sent && fake.connections == conns, "discord: switched off: nothing sent, no connection")
+        p.shutdown()
+
+        let broken = DiscordPresence(socketDir: fake.dir)
+        broken.configure(enabled: true, clientID: "nope")
+        play(broken, 2, s)
+        check(fake.connections == conns, "discord: a broken ID: Discord is not even asked")
+        broken.shutdown()
+
+        // Discord there but not answering (as when it is starting): one try, then it waits seconds, not a try per report.
+        guard let mute = FakeDiscord(ready: false) else { check(false, "discord: the second pretend Discord did not start"); return }
+        defer { mute.stop() }
+        let q = DiscordPresence(socketDir: mute.dir)
+        q.configure(enabled: true, clientID: def)
+        play(q, 4, s)
+        check(mute.connections == 1, "discord: not answering: one try in 4 s (\(mute.connections))")
+        q.shutdown()
     }
 
     // MARK: Sleep timer

@@ -281,12 +281,12 @@ mod tests {
 
     // a pretend Discord
     #[derive(Default)]
-    struct Fake { sent: std::rc::Rc<std::cell::RefCell<Vec<Option<Value>>>>, running: bool, connects: std::rc::Rc<std::cell::Cell<u32>> }
+    struct Fake { sent: std::rc::Rc<std::cell::RefCell<Vec<Option<Value>>>>, running: bool, connects: std::rc::Rc<std::cell::Cell<u32>>, ids: std::rc::Rc<std::cell::RefCell<Vec<String>>> }
     struct FakeLink(std::rc::Rc<std::cell::RefCell<Vec<Option<Value>>>>);
     impl Link for FakeLink { fn send_activity(&mut self, a: Option<&Value>) -> bool { self.0.borrow_mut().push(a.cloned()); true } }
     impl Connect for Fake {
         type L = FakeLink;
-        fn connect(&mut self, _: &str) -> Option<FakeLink> { self.connects.set(self.connects.get() + 1); self.running.then(|| FakeLink(self.sent.clone())) }
+        fn connect(&mut self, id: &str) -> Option<FakeLink> { self.connects.set(self.connects.get() + 1); self.ids.borrow_mut().push(id.to_string()); self.running.then(|| FakeLink(self.sent.clone())) }
     }
     const ID: &str = "123456789012345678";
 
@@ -308,6 +308,16 @@ mod tests {
         assert!(sent.borrow()[1].is_none());                       // cleared
     }
     #[test]
+    fn the_given_application_id_goes_to_discord_trimmed() {
+        let f = Fake { running: true, ..Default::default() };
+        let ids = f.ids.clone();
+        let mut w = Worker::new(f);
+        w.configure(true, " 1575491386831282238 ");     // SoundQuar's own (app/src/lib/discord.ts DEFAULT_DISCORD_ID)
+        w.update(info());
+        w.push(1_000);
+        assert_eq!(*ids.borrow(), vec!["1575491386831282238".to_string()]);
+    }
+    #[test]
     fn nothing_is_sent_when_off_or_without_a_valid_id() {
         let f = Fake { running: true, ..Default::default() };
         let (sent, connects) = (f.sent.clone(), f.connects.clone());
@@ -321,10 +331,14 @@ mod tests {
     #[test]
     fn when_discord_is_not_running_it_tries_again_later() {
         let f = Fake { running: false, ..Default::default() };
+        let connects = f.connects.clone();
         let mut w = Worker::new(f);
         w.configure(true, ID);
         w.update(info());
         assert_eq!(w.push(0), Some(Duration::from_secs(6)));
+        w.update(DiscordInfo { playing: false, ..info() });
+        assert_eq!(w.push(1), None);                                // paused: no more tries
+        assert_eq!(connects.get(), 1);
     }
     #[test]
     fn a_seek_resends_and_turning_off_clears() {

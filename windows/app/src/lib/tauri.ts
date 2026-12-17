@@ -130,3 +130,16 @@ export async function emitApp(target: 'main' | 'mini', event: string, payload?: 
   const { emitTo } = await import('@tauri-apps/api/event');
   await emitTo(target, event, payload);
 }
+
+/** Is there a newer SoundQuar? (updater.rs) Null: no. Rejects with a short error code (lib/update.ts turns it into text). */
+export async function updateCheck(): Promise<{ version: string; notes: string } | null> {
+  if (!inTauri()) return null;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<{ version: string; notes: string } | null>('update_check');
+}
+/** Downloads the offered update, checks its signature, starts the installer; the app then quits. Rejects with a code. */
+export async function updateInstall(): Promise<void> {
+  if (!inTauri()) throw 'no_update';
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('update_install');
+}

@@ -114,7 +114,12 @@ pub fn engine_volume(app: AppHandle, state: State<'_, NativeEngine>, volume: f64
 
 #[tauri::command]
 pub fn engine_stop(state: State<'_, NativeEngine>) {
-    if let Ok(g) = state.0.lock() {
+    stop_all(&state);
+}
+
+/// Stops both players (the interface's Stop, and before the app quits for an update installer, updater.rs).
+pub fn stop_all(engine: &NativeEngine) {
+    if let Ok(g) = engine.0.lock() {
         if let Some(e) = g.as_ref() {
             e.stop();
         }

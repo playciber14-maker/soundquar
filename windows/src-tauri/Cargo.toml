@@ -1,6 +1,6 @@
 [package]
 name = "soundquar-win"
-version = "0.8.0"
+version = "0.9.0"
 description = "SoundQuar for Windows"
 edition = "2021"
 
@@ -21,12 +21,21 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
 # The app's own player, see ../native-engine
 native-engine = { path = "../native-engine" }
+# Updates (0.9.0, src/updater.rs): the signed installer from the latest GitHub release, checked with the key in tauri.conf.json
+tauri-plugin-updater = "2"
+semver = "1"
 
 # The error box shown when WebView2 is missing (lib.rs). Since 0.8.0 no real clicks are made on the SoundCloud page, so
 # webview2-com is no longer needed.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging"] }
 souvlaki = "0.8"
+
+[dev-dependencies]
+# checks a signed release file the way the updater does (scripts/make-update.sh); already used by tauri-plugin-updater
+minisign-verify = "0.3"
+# a pretend app for the update test (src/updater.rs): the real updater plugin against a local server
+tauri = { version = "2", features = ["tray-icon", "image-png", "test"] }
 
 [profile.release]
 opt-level = "s"

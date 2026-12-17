@@ -14,6 +14,10 @@ final class DiscordPresence: @unchecked Sendable {
     private var pending: DispatchWorkItem?
     private var lastSentKey = ""
     private var lastSentStart: Double = 0
+    /// Where Discord's sockets are looked for (the self-test hands in its own folder with a pretend Discord).
+    private let socketDir: String?
+
+    init(socketDir: String? = nil) { self.socketDir = socketDir }
 
     // MARK: Public (thread-safe)
 
@@ -32,13 +36,17 @@ final class DiscordPresence: @unchecked Sendable {
     func update(_ state: TrackState) {
         queue.async {
             self.track = state
-            self.schedule(after: 1.0)
+            // The player reports the position twice a second. A send already waiting is kept, not pushed back: pushing it
+            // back on every report meant it never ran while a track played (0.8.1). A waiting retry (Discord not there)
+            // keeps its 6 s, so reports do not turn into tries.
+            if self.pending == nil { self.schedule(after: 1.0) }
         }
     }
 
     func shutdown() {
         queue.sync {
             self.pending?.cancel()
+            self.pending = nil
             self.clearActivity()
             self.disconnect()
         }
@@ -54,8 +62,8 @@ final class DiscordPresence: @unchecked Sendable {
     }
 
     private func push() {
-        guard enabled, !clientID.isEmpty else { clearActivity(); return }
-        guard let s = track, s.hasTrack, s.playing else { clearActivity(); return }
+        pending = nil
+        guard Self.wantsActivity(enabled: enabled, clientID: clientID, track: track), let s = track else { clearActivity(); return }
 
         let key = "\(s.title)|\(s.artist)|\(s.trackURL?.absoluteString ?? "")"
         let start = Date().timeIntervalSince1970 - s.position
@@ -63,27 +71,37 @@ final class DiscordPresence: @unchecked Sendable {
 
         guard ensureConnected() else { schedule(after: 6); return } // Discord not running: retry later
 
-        var activity: [String: Any] = [
-            "type": 2, // "Listening to"
-            "details": Self.fit(s.title),
-            "timestamps": s.duration > 0
-                ? ["start": Int(start), "end": Int(start + s.duration)]
-                : ["start": Int(start)],
-        ]
-        if !s.artist.isEmpty { activity["state"] = Self.fit(s.artist) }
-        // No "large_text": Discord shows it as a third (album) line, and it only repeated the title.
-        if let art = s.artworkURL { activity["assets"] = ["large_image": art.absoluteString] }
-        if let url = s.trackURL {
-            activity["buttons"] = [["label": "Listen on SoundCloud", "url": url.absoluteString]]
-        }
-
-        if sendActivity(activity) {
+        if sendActivity(Self.activity(for: s, start: start)) {
             lastSentKey = key
             lastSentStart = start
         } else {
             lastSentKey = ""
             schedule(after: 6)
         }
+    }
+
+    /// Whether a status should be shown: switched on, a valid Application ID, and a track that plays (paused: none).
+    static func wantsActivity(enabled: Bool, clientID: String, track: TrackState?) -> Bool {
+        guard enabled, DiscordConfig.isValid(clientID), let s = track else { return false }
+        return s.hasTrack && s.playing
+    }
+
+    /// The activity ("Listening to"): title, artist, a timer, the cover and a button with a link to the track.
+    static func activity(for s: TrackState, start: Double) -> [String: Any] {
+        var activity: [String: Any] = [
+            "type": 2, // "Listening to"
+            "details": fit(s.title),
+            "timestamps": s.duration > 0
+                ? ["start": Int(start), "end": Int(start + s.duration)]
+                : ["start": Int(start)],
+        ]
+        if !s.artist.isEmpty { activity["state"] = fit(s.artist) }
+        // No "large_text": Discord shows it as a third (album) line, and it only repeated the title.
+        if let art = s.artworkURL { activity["assets"] = ["large_image": art.absoluteString] }
+        if let url = s.trackURL {
+            activity["buttons"] = [["label": "Listen on SoundCloud", "url": url.absoluteString]]
+        }
+        return activity
     }
 
     private func clearActivity() {
@@ -113,7 +131,7 @@ final class DiscordPresence: @unchecked Sendable {
 
     private func ensureConnected() -> Bool {
         if fd >= 0 { return true }
-        let base = ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()
+        let base = socketDir ?? ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()
         let dir = base.hasSuffix("/") ? base : base + "/"
         for i in 0..<10 {
             if let s = openSocket(path: dir + "discord-ipc-\(i)") {

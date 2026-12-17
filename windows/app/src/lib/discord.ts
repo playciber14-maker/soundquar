@@ -1,17 +1,26 @@
-// The Discord status ("Listening to"). The person gives the Application ID of a free app made on the Discord developer portal;
-// it is not a secret. What is playing goes only to the Discord app on this computer (Rust: discord.rs).
+// The Discord status ("Listening to SoundQuar"). It runs under SoundQuar's own Discord application, built in here, so it works
+// right after installing; an Application ID saved by an older version (sq.discordId) still wins. An Application ID is not a
+// secret. What is playing goes only to the Discord app on this computer (Rust: discord.rs).
 import type { ClockState, PlayerStore, PlayerView } from './store';
 import type { KeyValue } from './store';
 
 export interface DiscordInfo { title: string; artist: string; cover: string; url: string; duration: number; position: number; playing: boolean }
 
+/** The SoundQuar application on the Discord developer portal. The only place this ID is written. */
+export const DEFAULT_DISCORD_ID = '1575491386831282238';
+
 export const isValidClientId = (id: string) => /^\d{15,22}$/.test(id.trim());
 
+/** A valid saved ID (from an older version, no longer editable in the app), else the built-in one. */
+export const resolveClientId = (stored: string | null | undefined) => (stored && isValidClientId(stored) ? stored.trim() : DEFAULT_DISCORD_ID);
+
+/** The switch (on unless turned off) and the Application ID to use. */
 export function loadDiscord(kv: KeyValue): { enabled: boolean; clientId: string } {
-  try { return { enabled: kv.get('sq.discordEnabled') !== '0', clientId: (kv.get('sq.discordId') ?? '').trim() }; } catch { return { enabled: true, clientId: '' }; }
+  try { return { enabled: kv.get('sq.discordEnabled') !== '0', clientId: resolveClientId(kv.get('sq.discordId')) }; } catch { return { enabled: true, clientId: DEFAULT_DISCORD_ID }; }
 }
-export function saveDiscord(kv: KeyValue, enabled: boolean, clientId: string) {
-  try { kv.set('sq.discordEnabled', enabled ? '1' : '0'); kv.set('sq.discordId', clientId.trim()); } catch { /* storage may be unavailable */ }
+/** Saves the switch only: an ID the user saved earlier stays as it is. */
+export function saveDiscordEnabled(kv: KeyValue, enabled: boolean) {
+  try { kv.set('sq.discordEnabled', enabled ? '1' : '0'); } catch { /* storage may be unavailable */ }
 }
 
 export function discordInfoOf(view: PlayerView, clock: ClockState, now: number): DiscordInfo {

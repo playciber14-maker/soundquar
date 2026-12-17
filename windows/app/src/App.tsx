@@ -5,7 +5,9 @@ import { NativeTransport } from './lib/native/transport';
 import { tauriEngine } from './lib/native/engine';
 import { loadCrossfade } from './lib/native/setting';
 import { makeResolver } from './lib/native/open';
-import { discordConfig, discordUpdate, emitApp, inTauri, listenApp, mediaUpdate, miniConfig, miniOpen, setCloseToTray, siteOpen, tauriTransport } from './lib/tauri';
+import { discordConfig, discordUpdate, emitApp, inTauri, listenApp, mediaUpdate, miniConfig, miniOpen, setCloseToTray, siteOpen, tauriTransport, updateCheck, updateInstall } from './lib/tauri';
+import { UpdateModel, attemptResult, type UpdateProgress } from './lib/update';
+import { APP_VERSION } from './lib/version';
 import { applyMiniCommand, loadMiniSettings, parseMiniCommand, relaySnapshots } from './lib/mini';
 import { handlePlayerKey } from './lib/keys';
 import { MiniOverlay } from './ui/MiniPlayer';
@@ -72,9 +74,12 @@ export function App() {
     }
     const waves = new WaveformService(api);
     const waveformFor = real ? (u: string) => waves.get(u) : async (u: string) => previewWaveform(u.length);
-    return { store, api, library, catalog, home, playlist, waveformFor, transport };
+    // Updates (lib/update.ts, updater.rs). A browser preview asks nothing; ?update shows an invented offer.
+    const updates = new UpdateModel({ current: APP_VERSION, kv: webStorage(), check: updateCheck, install: updateInstall });
+    if (!real && new URLSearchParams(location.search).has('update')) updates.showPreview({ version: '0.9.1', notes: 'Что нового:\n• пример заметок к версии' });
+    return { store, api, library, catalog, home, playlist, waveformFor, transport, updates };
   }, []);
-  const { store, library, catalog, home, playlist, waveformFor } = app;
+  const { store, library, catalog, home, playlist, waveformFor, updates } = app;
   useEffect(() => () => { app.store.dispose(); app.api.dispose(); if (app.transport instanceof NativeTransport) app.transport.dispose(); }, [app]);
   const view = useSyncExternalStore(store.subscribeView, store.getView);
   useMusicPulse(store, waveformFor);
@@ -87,6 +92,15 @@ export function App() {
     return syncDiscord(store, (i) => { void discordUpdate(i).catch(() => undefined); });
   }, [store]);
   useEffect(() => { void setCloseToTray(loadCloseToTray(webStorage())).catch(() => undefined); }, []);
+  // Updates: did the last one install? Then the first check after ~10 s and every 6 hours; progress from the Rust side.
+  useEffect(() => {
+    if (!inTauri()) return undefined;
+    const failed = attemptResult(webStorage(), APP_VERSION);
+    if (failed) store.showNotice(failed, 12);
+    updates.start();
+    const off = listenApp('update-progress', (p) => updates.progress(p as UpdateProgress));
+    return () => { off(); updates.stop(); };
+  }, [store, updates]);
   // The tray and the media keys (tray.rs, media.rs): to the own player while it plays, to the site otherwise (lib/keys.ts).
   useEffect(() => listenApp('player-key', (x) => { handlePlayerKey(store, x); }), [store]);
 
@@ -162,13 +176,13 @@ export function App() {
             <LiveBackdrop tint={tint} />
             <TopBar
               store={store} canBack={nav.canBack} canForward={nav.canForward} onBack={walk(nav.back)} onForward={walk(nav.forward)}
-              onReload={reload} onSearch={search} onUpload={() => void siteOpen('/upload')} inputRef={searchBox}
+              onReload={reload} onSearch={search} onUpload={() => void siteOpen('/upload')} inputRef={searchBox} updates={updates}
             />
             <main ref={main} className="relative z-[1] min-h-0 flex-1 overflow-y-auto" style={{ paddingBottom: view.hasTrack ? 144 : 0 }}>
               <AnimatePresence mode="wait" initial={false}>
                 <motion.div key={`${nav.at}:${nav.page}:${nav.playlist?.id ?? ''}`} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }} onAnimationStart={() => restore(nav.at)}>
                   {nav.playlist ? <PlaylistPage model={playlist} playlist={nav.playlist} player={store} view={view} onBack={walk(nav.back)} />
-                    : nav.page === 'settings' ? <Settings store={store} library={library} />
+                    : nav.page === 'settings' ? <Settings store={store} library={library} updates={updates} />
                     : nav.page === 'library' ? <LibraryPage model={library} player={store} view={view} onOpenPlaylist={openList} />
                     : nav.page === 'home' ? <HomePage home={home} library={library} catalog={catalog} player={store} view={view} waveformFor={waveformFor} onRefresh={() => void home.update(homeInput(true))} onOpenPlaylist={openList} />
                     : nav.page === 'catalog' ? <CatalogPage model={catalog} player={store} view={view} onOpenPlaylist={openList} incoming={incoming} />

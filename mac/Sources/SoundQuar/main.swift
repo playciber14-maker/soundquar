@@ -5,6 +5,9 @@ AppResources.registerFonts()
 
 // `SoundQuar --selftest` checks the genre logic and exits without opening a window.
 if CommandLine.arguments.contains("--selftest") { exit(SelfTest.run()) }
+#if UPDATE_TEST
+if let code = UpdateE2E.handle(CommandLine.arguments) { exit(code) }    // test builds only (Update/UpdateE2E.swift)
+#endif
 
 // `SoundQuar --render-previews <folder>` draws every page in every preset on made-up data and exits.
 if CommandLine.arguments.contains("--bench-scroll") { exit(MainActor.assumeIsolated { ScrollBench.run() }) }

@@ -11,10 +11,12 @@ import { MINI_HOTKEY_TEXT, loadMiniSettings, saveMiniSettings, type MiniSettings
 import { webStorage } from '../lib/store';
 import { loadCloseToTray, saveCloseToTray } from '../lib/traysetting';
 import { CROSSFADE_DEFAULT, CROSSFADE_MAX, CROSSFADE_MIN, loadCrossfade, saveCrossfade } from '../lib/native/setting';
-import { isValidClientId, loadDiscord, saveDiscord } from '../lib/discord';
+import { loadDiscord, saveDiscordEnabled } from '../lib/discord';
 import { SITE_THEMES } from '../lib/sitestyle';
 import { loadApiLog, saveApiLog } from '../lib/apilog';
 import { customFile, siteStyleStore } from '../ui/SiteStyleSync';
+import type { UpdateModel } from '../lib/update';
+import { APP_VERSION } from '../lib/version';
 
 const SWATCHES = ['#b44cf0', '#ff5500', '#3b82f6', '#22c55e', '#ef4444', '#f59e0b', '#ec4899'];
 const CHIP_BG: Record<string, string> = { violet: 'linear-gradient(135deg,#3a1a52,#1a0d26)', amoled: '#000', default: '#121212' };
@@ -46,7 +48,8 @@ const Btn = ({ onClick, children }: { onClick: () => void; children: React.React
   <button type="button" onClick={onClick} className="sq-btn sq-btn-ghost px-4 py-2 text-sm">{children}</button>
 );
 
-export function Settings({ store: s, library }: { store: PlayerStore; library: LibraryModel }) {
+export function Settings({ store: s, library, updates }: { store: PlayerStore; library: LibraryModel; updates: UpdateModel }) {
+  const upd = useSyncExternalStore(updates.subscribe, updates.getView);
   const v = useSyncExternalStore(s.subscribeView, s.getView);
   const { preset, setPreset, effects, setEffects } = useDesign();
   const [cleared, setCleared] = useState(false);
@@ -54,11 +57,9 @@ export function Settings({ store: s, library }: { store: PlayerStore; library: L
   const changeFade = (seconds: number) => { saveCrossfade(webStorage(), seconds); setFade(loadCrossfade(webStorage())); };
   const [toTray, setToTray] = useState(() => loadCloseToTray(webStorage()));
   const [discord, setDiscord] = useState(() => loadDiscord(webStorage()));
-  const [discordId, setDiscordId] = useState(discord.clientId);
-  const [discordSaved, setDiscordSaved] = useState(false);
-  const applyDiscord = (enabled: boolean, id: string) => {
-    saveDiscord(webStorage(), enabled, id); setDiscord({ enabled, clientId: id.trim() }); setDiscordSaved(true);
-    void discordConfig(enabled, id.trim()).catch(() => undefined);
+  const applyDiscord = (enabled: boolean) => {
+    saveDiscordEnabled(webStorage(), enabled); setDiscord({ ...discord, enabled });
+    void discordConfig(enabled, discord.clientId).catch(() => undefined);
   };
   const ss = siteStyleStore();
   const site = useSyncExternalStore(ss.subscribe, ss.get);
@@ -184,25 +185,20 @@ export function Settings({ store: s, library }: { store: PlayerStore; library: L
         {inTauri() && <Row label="Открыть мини-плеер сейчас"><Btn onClick={() => void miniOpen().catch(() => undefined)}>Открыть</Btn></Row>}
       </Card>
       <Card title="Discord">
-        <Row label="Показывать в Discord" hint="Название, автор и таймер трека в вашей активности Discord, с обложкой и кнопкой со ссылкой на трек. На паузе статус пропадает.">
-          <button type="button" role="switch" aria-checked={discord.enabled} aria-label="Показывать в Discord" onClick={() => applyDiscord(!discord.enabled, discordId)}
+        <Row label="Показывать в Discord" hint="Название, автор, обложка и таймер трека в твоей активности Discord: «Слушает SoundQuar», с кнопкой со ссылкой на трек. Нужно, чтобы приложение Discord было запущено на этом компьютере и показ активности был включён в настройках самого Discord. На паузе статус пропадает, после выключения убирается сразу. Данные уходят только в Discord на этом компьютере.">
+          <button type="button" role="switch" aria-checked={discord.enabled} aria-label="Показывать в Discord" onClick={() => applyDiscord(!discord.enabled)}
             className={`relative h-6 w-11 rounded-full transition-colors ${discord.enabled ? 'bg-accent' : 'bg-fade/15'}`}>
             <span className={`absolute top-0.5 size-5 rounded-full bg-white transition-all ${discord.enabled ? 'left-[22px]' : 'left-0.5'}`} />
           </button>
         </Row>
-        <div>
-          <div className="mb-2 text-sm font-medium">Application ID</div>
-          <form className="flex items-center gap-3" onSubmit={(e) => { e.preventDefault(); applyDiscord(discord.enabled, discordId); }}>
-            <input value={discordId} onChange={(e) => { setDiscordId(e.target.value); setDiscordSaved(false); }} spellCheck={false} inputMode="numeric" placeholder="число из портала разработчиков Discord"
-              aria-label="Application ID Discord" className="sq-search h-[38px] w-full max-w-sm px-3.5 text-sm text-ink outline-none placeholder:text-ink-3" />
-            <button type="submit" className="sq-btn sq-btn-primary px-5 py-2 text-sm font-semibold">Применить</button>
-          </form>
-          <p className="mt-2 text-xs text-ink-3">
-            {discordId.trim() && !isValidClientId(discordId) ? <span className="text-amber-500">Это не похоже на Application ID: он состоит только из цифр. </span> : null}
-            {discordSaved && isValidClientId(discordId) ? 'Применено. ' : ''}
-            Создай бесплатное приложение на discord.com/developers/applications (его имя будет видно в статусе), скопируй Application ID (это не секрет) и вставь сюда. Приложение Discord должно быть запущено. Данные уходят только в локальный Discord.
-          </p>
-        </div>
+      </Card>
+      <Card title="Обновления">
+        <Row label="Проверять обновления" hint="Раз в несколько часов SoundQuar смотрит, вышла ли новая версия, и показывает кнопку вверху окна. Ставится обновление только по нажатию, после проверки цифровой подписи. Запрос идёт к странице релизов SoundQuar на GitHub, без данных о тебе.">
+          <Switch on={upd.enabled} label="Проверять обновления" onClick={() => updates.setEnabled(!upd.enabled)} />
+        </Row>
+        <Row label={`Версия ${APP_VERSION}`} hint={upd.checking ? 'Проверка…' : upd.manualResult ?? undefined}>
+          <button type="button" disabled={upd.checking || !inTauri()} onClick={() => void updates.check(true)} className="sq-btn sq-btn-ghost px-4 py-2 text-sm">Проверить сейчас</button>
+        </Row>
       </Card>
       <Card title="Свой CSS">
         <p className="text-xs text-ink-3">Этот CSS накладывается поверх soundcloud.com. Изменения применяются сразу. Акцентный цвет доступен как var(--cumulus-accent).</p>
@@ -232,7 +228,7 @@ export function Settings({ store: s, library }: { store: PlayerStore; library: L
         </Row>
       </Card>
       <Card title="О приложении">
-        <Row label="SoundQuar для Windows" hint="Версия 0.8.0. Неофициальный клиент SoundCloud: музыку играет само приложение, вход и данные аккаунта — через сайт SoundCloud. Лайки и история прослушиваний записываются в твой аккаунт.">
+        <Row label="SoundQuar для Windows" hint={`Версия ${APP_VERSION}. Неофициальный клиент SoundCloud: музыку играет само приложение, вход и данные аккаунта — через сайт SoundCloud. Лайки и история прослушиваний записываются в твой аккаунт.`}>
           {inTauri() && <Btn onClick={() => { window.location.href = '/diag.html'; }}>Диагностика</Btn>}
         </Row>
       </Card>

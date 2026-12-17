@@ -3,6 +3,7 @@ import SwiftUI
 struct TopBarView: View {
     @ObservedObject var nav: NavigationModel
     @ObservedObject var theme: ThemeManager
+    let updates: UpdateController
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -15,6 +16,7 @@ struct TopBarView: View {
             searchField
             Spacer(minLength: 12)
 
+            UpdatePill(updates: updates, accent: theme.effectiveAccent)
             IconButton(symbol: "arrow.up.circle") { nav.open(path: "/upload") }
                 .help("Загрузить трек")
         }

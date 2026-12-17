@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         SplashOverlay.show(in: mainWindow.window)          // ASCII hands while the app loads underneath
         ScrollActivity.install()                            // no hover effects while a page scrolls (stage 20)
         LiveBench.start(mainWindow)
+        mainWindow.updates.start()                          // new versions: at start and every 6 hours (Update/)
         if let i = CommandLine.arguments.firstIndex(of: "--native-spike"), CommandLine.arguments.count > i + 1 {
             let link = CommandLine.arguments[i + 1]
             let api = mainWindow.api
