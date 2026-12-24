@@ -8,27 +8,34 @@ struct SettingsPage: View {
     let nav: NavigationModel
     @ObservedObject var mini: MiniPlayer
     @ObservedObject var updates: UpdateController
-    @EnvironmentObject private var motion: MotionGate
+    // not private: the page of "На рёбрах" is an extension in its own file
+    @EnvironmentObject var motion: MotionGate
+    @AppStorage(Season.key) var outfit = Season.Mode.season.rawValue
+    @AppStorage(SkullSection.key) var open = SkullSection.look.rawValue
     let api: SCApi
-    @State private var cacheCleared = false
+    @State var cacheCleared = false
     var bottomInset: CGFloat = 0
     var onDiscordChange: () -> Void
     var onDebugChange: () -> Void
 
-    @State private var discordEnabled = Prefs.discordEnabled
-    @State private var debugApi = ApiDebugLog.enabled
-    @State private var continueAfterList = Prefs.continueAfterList
-    @State private var crossfade = Prefs.crossfadeSeconds
-    @State private var miniOnTop = Prefs.miniOnTop
-    @State private var miniHotKey = Prefs.miniHotKey
-    @State private var updateChecks = Prefs.updateChecks
-    @State private var dataCheck = ""
-    @State private var checking = false
+    @State var discordEnabled = Prefs.discordEnabled
+    @State var debugApi = ApiDebugLog.enabled
+    @State var continueAfterList = Prefs.continueAfterList
+    @State var crossfade = Prefs.crossfadeSeconds
+    @State var miniOnTop = Prefs.miniOnTop
+    @State var miniHotKey = Prefs.miniHotKey
+    @State var updateChecks = Prefs.updateChecks
+    @State var dataCheck = ""
+    @State var checking = false
 
     private var accent: Color { theme.effectiveAccent }
     private static let swatches: [UInt32] = [0xb44cf0, 0xff5500, 0x3b82f6, 0x22c55e, 0xef4444, 0xf59e0b, 0xec4899]
 
     var body: some View {
+        if SQDesign.look == .ribs { ribs } else { plain }
+    }
+
+    private var plain: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 header
@@ -54,7 +61,11 @@ struct SettingsPage: View {
         case .cute: return "светлые розовые с точками, картинки в своих цветах"
         case .y2k: return "светлые небесно-голубые с синими рамками"
         case .glitch: return "тёмные, кислотно-зелёные и фиолетовые"
+        case .ribs: return "светлые, обложки негативом, под курсором в цвете"
         case .classic: return "фиолетовые"
+        case .black: return "чёрные, обложки в своих цветах"
+        case .white: return "белые, обложки в своих цветах"
+        case .gray: return "серые, обложки в своих цветах"
         }
     }
 
@@ -63,7 +74,7 @@ struct SettingsPage: View {
     private var header: some View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
-                switch SQDesign.preset {
+                switch SQDesign.look {
                 case .gothic:
                     Text("+ SETUP · ПРИЛОЖЕНИЕ").font(.custom("Menlo", size: 11)).tracking(2).foregroundStyle(Palette.textMuted)
                     Text("Settings").font(.sqTitle(42)).foregroundStyle(Palette.textPrimary)
@@ -72,6 +83,8 @@ struct SettingsPage: View {
                     Text("настройки").font(.sqTitle(40)).foregroundStyle(Palette.textPrimary)
                 case .y2k, .glitch:
                     PresetKicker("Приложение")
+                    PageTitle(text: "Настройки", size: 42)
+                case .ribs:
                     PageTitle(text: "Настройки", size: 42)
                 case .classic:
                     Text("ПРИЛОЖЕНИЕ").font(.sq(11, .semibold)).tracking(1.8).foregroundStyle(Palette.textMuted)
@@ -93,7 +106,7 @@ struct SettingsPage: View {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 12) {
                     fieldLabel("Стиль приложения")
-                    // five presets do not fit in one row: rows of three, built at once (a lazy grid made the
+                    // the presets do not fit in one row: rows of three, built at once (a lazy grid made the
                     // cards while scrolling and dropped frames, stage 20)
                     let all = DesignPreset.allCases
                     VStack(alignment: .leading, spacing: 18) {
@@ -111,6 +124,12 @@ struct SettingsPage: View {
                 VStack(alignment: .leading, spacing: 12) {
                     fieldLabel("Эффекты на фоне")
                     PresetTabs(tabs: EffectsLevel.allCases.map { ($0, $0.title, nil) }, selection: $motion.level, accent: accent)
+                    if theme.preset == .ribs {
+                        fieldLabel("Новогодний наряд").padding(.top, 8)
+                        PresetTabs(tabs: Season.Mode.allCases.map { ($0.rawValue, $0.title, nil) }, selection: $outfit, accent: accent)
+                        Text("Ёлка из рёбер, гирлянда, игрушки и счёт дней. По сезону: с 1 декабря по 14 января.")
+                            .font(.sq(12)).foregroundStyle(Palette.textMuted)
+                    }
                     if motion.reduceMotion {
                         Text("В системе включено «Уменьшить движение», поэтому фон не двигается.")
                             .font(.sq(12)).foregroundStyle(Palette.textMuted)
@@ -196,8 +215,8 @@ struct SettingsPage: View {
                     .scrollContentBackground(.hidden)
                     .padding(12)
                     .frame(height: 220)
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.32)))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .background(RoundedRectangle(cornerRadius: SQDesign.look == .ribs ? 3 : 16, style: .continuous).fill(SQDesign.look == .ribs ? Color(hex: RibsColor.well) : Color.black.opacity(0.32)))
+                    .overlay(RoundedRectangle(cornerRadius: SQDesign.look == .ribs ? 3 : 16, style: .continuous)
                         .stroke(Palette.ink.opacity(0.08), lineWidth: 1))
 
                 HStack(spacing: 10) {
@@ -251,7 +270,7 @@ struct SettingsPage: View {
         }
     }
 
-    private func setCrossfade(_ seconds: Int) {
+    func setCrossfade(_ seconds: Int) {
         Prefs.crossfadeSeconds = seconds
         crossfade = Prefs.crossfadeSeconds
     }
@@ -354,7 +373,7 @@ struct SettingsPage: View {
         }
     }
 
-    private func runDataCheck() {
+    func runDataCheck() {
         checking = true
         dataCheck = ""
         Task {
@@ -371,10 +390,10 @@ struct SettingsPage: View {
     }
 
     private func fieldLabel(_ text: String) -> some View {
-        Text(SQDesign.preset == .cute ? text.lowercased() : text.uppercased())
-            .font(SQDesign.preset == .gothic ? .custom("Menlo", size: 11) : (SQDesign.preset == .cute ? .sqLabel(13) : .sq(11, .semibold)))
-            .tracking(SQDesign.preset == .cute ? 0 : 1.5)
-            .foregroundStyle(SQDesign.preset == .cute ? Palette.accent2 : Palette.textMuted)
+        Text(SQDesign.look == .cute ? text.lowercased() : SQDesign.look == .ribs ? text.prefix(1) + text.dropFirst().lowercased() : text.uppercased())
+            .font(SQDesign.look == .gothic ? .custom("Menlo", size: 11) : (SQDesign.look == .cute ? .sqLabel(13) : SQDesign.look == .ribs ? .sq(14, .semibold) : .sq(11, .semibold)))
+            .tracking(SQDesign.look == .cute || SQDesign.look == .ribs ? 0 : 1.5)
+            .foregroundStyle(SQDesign.look == .cute ? Palette.accent2 : Palette.textMuted)
     }
 }
 
@@ -389,7 +408,7 @@ struct SettingsCard<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 12) {
-                switch SQDesign.preset {
+                switch SQDesign.look {
                 case .gothic:
                     Text("+ " + title).font(.custom("Menlo", size: 13).weight(.bold)).tracking(2).foregroundStyle(Palette.textPrimary)
                 case .cute:
@@ -400,6 +419,8 @@ struct SettingsCard<Content: View>: View {
                     Text(title).font(.sqDisplay(17)).italic().foregroundStyle(Palette.ornament)
                 case .glitch:
                     Text(">> " + title).font(.sqLabel(13, .bold)).tracking(1.5).foregroundStyle(Palette.defaultAccent)
+                case .ribs:
+                    Text(title.prefix(1) + title.dropFirst().lowercased().replacingOccurrences(of: "css", with: "CSS")).font(.sqDisplay(20, .semibold)).foregroundStyle(Palette.textPrimary)
                 case .classic:
                     Image(systemName: symbol)
                         .font(.sq(14, .semibold))
@@ -415,7 +436,7 @@ struct SettingsCard<Content: View>: View {
         }
         .padding(26)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .presetPanel(radius: 28, opacity: SQDesign.preset == .classic ? 0.45 : 0.9)
+        .presetPanel(radius: 28, opacity: SQDesign.look == .classic ? 0.45 : 0.9)
     }
 }
 
@@ -538,7 +559,11 @@ struct PresetCard: View {
         case .cute: return "пиксели, розовое и белое, швы, немного крови"
         case .y2k: return "небо, хром, искорки, глянцевый пластик"
         case .glitch: return "кислотный неон, глитч, биоопасность"
+        case .ribs: return "рентген на световом столе, позвоночник вместо волны"
         case .classic: return "фиолетовое стекло, как раньше"
+        case .black: return "сплошной чёрный, без узоров и свечения"
+        case .white: return "сплошной белый, без узоров и свечения"
+        case .gray: return "сплошной серый, без узоров и свечения"
         }
     }
 
@@ -547,9 +572,9 @@ struct PresetCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 miniature
                     .frame(width: 200, height: 124)
-                    .clipShape(RoundedRectangle(cornerRadius: preset == .gothic || preset == .glitch ? 2 : 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: preset == .gothic || preset == .glitch ? 2 : 16, style: .continuous)
-                        .stroke(selected ? accent : Color.white.opacity(hover ? 0.3 : 0.12), lineWidth: selected ? 2.5 : 1))
+                    .clipShape(RoundedRectangle(cornerRadius: preset == .gothic || preset == .glitch ? 2 : preset == .ribs ? 4 : 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: preset == .gothic || preset == .glitch ? 2 : preset == .ribs ? 4 : 16, style: .continuous)
+                        .stroke(selected ? accent : (SQDesign.look == .ribs ? Palette.ornament.opacity(hover ? 0.5 : 0.22) : (SQDesign.plain ? Palette.ink : .white).opacity(hover ? 0.3 : 0.12)), lineWidth: selected ? 2.5 : 1))
                     .overlay(alignment: .topTrailing) {
                         if selected {
                             Image(systemName: "checkmark").font(.sq(10, .bold)).foregroundStyle(Palette.onAccent)
@@ -566,7 +591,7 @@ struct PresetCard: View {
         .onHover { hover = $0 }
     }
 
-    @ViewBuilder private var miniature: some View {
+    @ViewBuilder var miniature: some View {
         let t = preset.tokens
         ZStack {
             LinearGradient(colors: [Color(hex: t.contentTop), Color(hex: t.contentBottom)], startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -634,6 +659,8 @@ struct PresetCard: View {
                     .shadow(color: Color(hex: 0xb026ff), radius: 8)
                 }
                 Rectangle().fill(Color(hex: 0x39ff6a).opacity(0.5)).frame(width: 120, height: 3).offset(x: 30, y: 50)
+            case .ribs:
+                RibsMiniature()
             case .classic:
                 Circle().fill(Color(hex: 0xb44cf0).opacity(0.5)).frame(width: 130).blur(radius: 28).offset(x: -40, y: -20)
                 Circle().fill(Color(hex: 0xdb2777).opacity(0.35)).frame(width: 110).blur(radius: 28).offset(x: 60, y: 35)
@@ -641,6 +668,15 @@ struct PresetCard: View {
                     RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(hex: 0xb44cf0)).frame(width: 26, height: 26)
                         .overlay(Image(systemName: "waveform").font(.system(size: 12, weight: .bold)).foregroundStyle(.white))
                     Text("SoundQuar").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                }
+            case .black, .white, .gray:
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 8) {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(hex: t.accent)).frame(width: 26, height: 26)
+                            .overlay(Image(systemName: "waveform").font(.system(size: 12, weight: .bold)).foregroundStyle(Color(hex: t.onAccent)))
+                        Text("SoundQuar").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color(hex: t.textPrimary))
+                    }
+                    Capsule().fill(Color(hex: t.surface)).overlay(Capsule().stroke(Color(hex: t.divider), lineWidth: 1)).frame(width: 128, height: 16)
                 }
             }
         }

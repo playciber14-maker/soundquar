@@ -179,16 +179,21 @@ mod device {
         thread: Option<JoinHandle<()>>,
     }
 
+    /// A device that has not answered by then counts as missing: whoever opens it (the app's main thread) must not hang on it.
+    const ANSWER: Duration = Duration::from_secs(5);
+
     impl CpalSink {
-        /// Opens the default output device. Fails with a text when there is none.
+        /// Opens the default output device. Fails with a text when there is none, or when it does not answer.
         pub fn open() -> Result<CpalSink, String> {
             let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, String>>();
             let (stop_tx, stop_rx) = mpsc::channel::<()>();
             // the ring needs the device's rate: the thread learns it, builds the ring and hands a clone back
             let (ring_tx, ring_rx) = mpsc::channel::<RingSink>();
             let thread = std::thread::Builder::new().name("sq-audio-device".into()).spawn(move || device_thread(ready_tx, ring_tx, stop_rx)).map_err(|e| e.to_string())?;
-            ready_rx.recv().map_err(|_| "audio thread died".to_string())??;
-            let ring = ring_rx.recv().map_err(|_| "audio thread died".to_string())?;
+            // given up on, the thread ends by itself: its `stop` is gone
+            let late = |e| match e { mpsc::RecvTimeoutError::Timeout => "the sound device does not answer".to_string(), _ => "audio thread died".to_string() };
+            ready_rx.recv_timeout(ANSWER).map_err(late)??;
+            let ring = ring_rx.recv_timeout(ANSWER).map_err(late)?;
             Ok(CpalSink { ring, stop: stop_tx, thread: Some(thread) })
         }
     }

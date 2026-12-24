@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { RemotePlayer, applyMiniCommand, loadMiniSettings, parseMiniCommand, relaySnapshots, saveMiniSettings, snapshotOf, type MiniCommand, type MiniSnapshot } from './mini';
+import { RemotePlayer, applyMiniCommand, loadMiniSettings, parseMiniCommand, relayBars, parseMiniBars, relaySnapshots, saveMiniSettings, snapshotOf, type MiniCommand, type MiniSnapshot } from './mini';
 import { PlayerStore, type KeyValue, type Transport } from './store';
 import { EMPTY_STATE, type SiteState } from './player';
 
@@ -48,7 +48,7 @@ describe('the main window side', () => {
     applyMiniCommand(s, { name: 'next' });
     applyMiniCommand(s, { name: 'seek', fraction: 0.25 });
     applyMiniCommand(s, { name: 'toggleLike' });
-    expect(t.calls.filter((c) => c.name !== 'setVolume').map((c) => [c.name, c.args])).toEqual([
+    expect(t.calls.filter((c) => c.name !== 'setVolume' && c.name !== 'setRepeat').map((c) => [c.name, c.args])).toEqual([
       ['command', ['pause']], ['command', ['next']], ['seekTo', [0.25]], ['toggleLike', undefined],
     ]);
     applyMiniCommand(s, { name: 'sleep', mode: { kind: 'minutes', minutes: 30 } });
@@ -109,5 +109,25 @@ describe('settings', () => {
     expect(loadMiniSettings(kv)).toEqual({ onTop: false, hotkey: true });
     saveMiniSettings(kv, { onTop: true, hotkey: false });
     expect(loadMiniSettings(kv)).toEqual({ onTop: true, hotkey: false });
+  });
+});
+
+describe('the waveform for the small window', () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  test('is sent once for every track, and only for the one that still plays', async () => {
+    let view = { track: { url: 'a' } }; const subs = new Set<() => void>(), sent: unknown[] = [], late: Record<string, (b: number[]) => void> = {};
+    const p = { getView: () => view as never, subscribeView: (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; } };
+    const go = (url: string) => { view = { track: { url } }; subs.forEach((f) => f()); };
+    const stop = relayBars(p, (u) => new Promise((r) => { late[u] = r; }), (b) => sent.push(b));
+    late.a([0.123456, 1]); await flush();
+    expect(sent).toEqual([{ url: 'a', bars: [0.12, 1] }]);
+    go('a'); go('b'); go('c'); late.b([1]); late.c([0.5]); await flush();
+    expect(sent.slice(1)).toEqual([{ url: 'c', bars: [0.5] }]);
+    go('d'); stop(); late.d([1]); await flush();
+    expect(sent).toHaveLength(2); expect(subs.size).toBe(0);
+  });
+  test('is checked on arrival', () => {
+    expect(parseMiniBars({ url: 'a', bars: [0, 0.5] })).toEqual({ url: 'a', bars: [0, 0.5] });
+    for (const bad of [null, 'x', {}, { url: 1, bars: [] }, { url: 'a', bars: 'x' }, { url: 'a', bars: [NaN] }, { url: 'a', bars: ['1'] }, { url: 'a', bars: Array(3000).fill(0) }]) expect(parseMiniBars(bad)).toBeNull();
   });
 });

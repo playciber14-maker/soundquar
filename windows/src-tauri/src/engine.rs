@@ -55,7 +55,7 @@ fn with_engine<R>(app: &AppHandle, state: &NativeEngine, f: impl FnOnce(&mut Duo
         let policy = RetryPolicy::default();
         let handle = app.clone();
         let make_sink: native_engine::duo::SinkFactory = Box::new(|| CpalSink::open().map(|s| Box::new(s) as Box<dyn Sink>).map_err(|e| format!("no_sound_device: {e}")));
-        let duo = Duo::new(Arc::new(HttpFetcher::new(&policy)), policy, make_sink, move |e| {
+        let duo = Duo::new(Arc::new(HttpFetcher::through(&policy, crate::access::port(app))), policy, make_sink, move |e| {
             let _ = handle.emit_to("main", "engine-event", event_json(&e));
         });
         *g = Some(duo);

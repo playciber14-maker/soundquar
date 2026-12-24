@@ -5,6 +5,11 @@ import type { Track } from './models';
 import { batchesAfter, leadingKnown, type Opened, type Resolver } from './native/open';
 import { SleepTimer, type SleepEffect, type SleepMode, type SleepPlayback } from './sleep';
 import { routeSystemKey, type SystemKey } from './keys';
+import { followingRepeat, storedRepeat, type RepeatMode } from './native/queue';
+import type { QueueSnapshot } from './native/playback';
+
+/** The queue screen with nothing in it. */
+export const NO_QUEUE: QueueSnapshot = { current: null, upcoming: [], repeat: 'off', continues: false };
 
 /** One line of the failed-start log (the Rust side adds the versions and writes the file). */
 export interface PlayDiag {
@@ -34,6 +39,8 @@ export interface PlayerView {
   volume: number;             // 0...1, the app's own volume
   muted: boolean;
   shuffleWanted: boolean;
+  repeatWanted: RepeatMode;   // repeat in the player bar (sq.repeat), kept between launches
+  queueOpen: boolean;         // the queue screen is open
 }
 export interface ClockState { position: number; at: number; duration: number; playing: boolean }
 
@@ -68,6 +75,8 @@ export class PlayerStore {
   /** The sleep timer's part of the loudness (1: none). The person's own volume (slider, sq.volume) is not touched by the fade. */
   private fadeGain = 1;
   readonly sleep: SleepTimer;
+  private queue: QueueSnapshot = NO_QUEUE;
+  private queueSubs = new Set<() => void>();
 
   constructor(private t: Transport, private store: KeyValue = webStorage(), private now: () => number = () => Date.now()) {
     const savedVol = Number(store.get('sq.volume'));
@@ -76,10 +85,13 @@ export class PlayerStore {
       volume: store.get('sq.volume') !== null && Number.isFinite(savedVol) ? clampVolume(savedVol) : 0.6,
       muted: store.get('sq.muted') === '1',
       shuffleWanted: store.get('sq.shuffle') === '1',        // off unless the user turned it on
+      repeatWanted: storedRepeat(store.get('sq.repeat')),     // off unless the user turned it on
+      queueOpen: false,
     };
     this.sleep = new SleepTimer({ playback: () => this.sleepPlayback(), perform: (e) => this.sleepEffect(e), now: () => this.now() });
     this.off = t.onMessage((m) => this.onMessage(m));
     this.pushVolume();
+    this.t.call('setRepeat', [this.view.repeatWanted]).catch(() => undefined);
   }
 
   dispose() {
@@ -93,6 +105,8 @@ export class PlayerStore {
   getClock = () => this.clock;
   subscribeView = (cb: () => void) => { this.viewSubs.add(cb); return () => { this.viewSubs.delete(cb); }; };
   subscribeClock = (cb: () => void) => { this.clockSubs.add(cb); return () => { this.clockSubs.delete(cb); }; };
+  getQueue = () => this.queue;
+  subscribeQueue = (cb: () => void) => { this.queueSubs.add(cb); return () => { this.queueSubs.delete(cb); }; };
 
   private trackOf(s: SiteState): Omit<SiteState, 'position'> {
     const { position: _p, ...rest } = s;
@@ -114,13 +128,20 @@ export class PlayerStore {
   private publishShown() {
     const t = this.trackOf(this.shown);
     const same = sameExceptPosition({ ...(t as SiteState), position: 0 }, { ...(this.view.track as SiteState), position: 0 });
-    this.setView({ track: same ? this.view.track : t, hasTrack: hasTrack(this.shown) });
+    const has = hasTrack(this.shown);
+    this.setView({ track: same ? this.view.track : t, hasTrack: has, queueOpen: this.view.queueOpen && has });
     this.setClock({ position: this.shown.position, at: this.now(), duration: this.shown.duration, playing: this.shown.playing });
   }
 
   // ---- from the site ------------------------------------------------------------------------
   private onMessage(m: unknown) {
     if (isSiteState(m)) return this.onState(m);
+    if (m && typeof m === 'object' && 'queue' in m) {          // the own player's queue changed (the queue screen)
+      const q = (m as { queue: QueueSnapshot | null }).queue;
+      this.queue = q && Array.isArray(q.upcoming) ? q : NO_QUEUE;
+      this.queueSubs.forEach((f) => f());
+      return;
+    }
     if (m && typeof m === 'object' && typeof (m as { playResult?: unknown }).playResult === 'string') {
       this.onPlayResult((m as { playResult: string }).playResult);
     } else if (m && typeof m === 'object' && typeof (m as { notice?: unknown }).notice === 'string') {
@@ -265,6 +286,43 @@ export class PlayerStore {
   }
   /** The person starts something: a finishing timer lets go, "end of track" means the new track (the site needs up to 38 s). */
   private userStarts() { this.sleep.userPlays(); this.sleep.userChangesTrack(START_TIMEOUT_MS / 1000); }
+
+  // ---- repeat and the queue screen (0.9.1) -----------------------------------------------------
+  setRepeat(m: RepeatMode) {
+    this.store.set('sq.repeat', m);
+    this.setView({ repeatWanted: m });
+    this.send('setRepeat', [m], 'Не удалось переключить повтор.');
+  }
+  /** The repeat button: off → list → track → off. */
+  cycleRepeat() { this.setRepeat(followingRepeat(this.view.repeatWanted)); }
+
+  toggleQueue() { this.setView({ queueOpen: !this.view.queueOpen && this.view.hasTrack }); }
+  closeQueue() { this.setView({ queueOpen: false }); }
+
+  /** "Play next" (`next`) or "Add to queue". With nothing playing the track just starts. */
+  enqueue(track: Track, next: boolean) {
+    if (!this.t.native?.active?.()) { this.playTracks(track, [track]); return; }
+    this.send('enqueue', [track, next, this.view.shuffleWanted], 'Не удалось добавить трек в очередь.');
+    this.showNotice(`${next ? 'Следующим' : 'В очереди'}: «${track.title || 'без названия'}»`, 3);
+  }
+  /** A click on a track in the queue screen: it plays now. */
+  playQueued(key: number) {
+    this.userStarts();
+    this.skipUntil = this.now() + OPTIMISTIC.skipWindow * 1000;
+    this.setView({ skipping: true });
+    this.send('playQueued', [key], 'Не удалось включить трек.');
+    this.resync(OPTIMISTIC.skipWindow + 0.1);
+  }
+  removeQueued(key: number) { this.send('removeQueued', [key], 'Не удалось убрать трек из очереди.'); }
+  /** Dragging: the waiting track `from` goes to place `to` (both count the waiting tracks). */
+  moveQueued(from: number, to: number) { if (from !== to) this.send('moveQueued', [from, to], 'Не удалось переставить трек.'); }
+  /** "Clear next": the rest of a list that is still loading is not added either. */
+  clearUpcoming() {
+    this.openGen++;
+    this.send('clearUpcoming', undefined, 'Не удалось очистить очередь.');
+  }
+  /** The sleep timer ends with this track: the own player must not start it again (repeat) or fade in the next one. */
+  sleepHoldsEnd() { return this.sleep.getView().mode?.kind === 'endOfTrack'; }
 
   // ---- shuffle: off unless chosen; the site is brought back to the choice (at most 3 tries) --------
   setShuffle(on: boolean) {

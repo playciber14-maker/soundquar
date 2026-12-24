@@ -8,12 +8,14 @@
 //! The site window may call exactly one command, `sq_post` (see capabilities/site.json), which only
 //! forwards a small JSON message to the main window. Everything else is for the main window only.
 
+mod access;
 mod discord;
 mod engine;
 mod media;
 mod mini;
 mod playdiag;
 mod rules;
+mod seen;
 mod sitestyle;
 mod tray;
 mod updater;
@@ -113,16 +115,17 @@ fn set_close_to_tray(flag: State<'_, tray::CloseToTray>, enabled: bool) {
 }
 
 /// The mini player's small window (mini.rs): open, close, back to the main window with the card, settings.
+/// The first three must stay `async`: a window made or closed inside a plain command hangs the app on Windows (mini.rs).
 #[tauri::command]
-fn mini_open(app: AppHandle) -> Result<(), String> {
+async fn mini_open(app: AppHandle) -> Result<(), String> {
     mini::open(&app)
 }
 #[tauri::command]
-fn mini_close(app: AppHandle) {
+async fn mini_close(app: AppHandle) {
     mini::close(&app);
 }
 #[tauri::command]
-fn mini_back(app: AppHandle) {
+async fn mini_back(app: AppHandle) {
     mini::back(&app);
 }
 #[tauri::command]
@@ -275,7 +278,7 @@ fn create_site_window(app: &AppHandle) -> tauri::Result<()> {
     // WebView2 refuses to create the second one: the main window gets the same string in
     // tauri.conf.json (the test below checks the two match).
     #[cfg(windows)]
-    let builder = builder.additional_browser_args(BROWSER_ARGS);
+    let builder = builder.additional_browser_args(&browser_args(app));
     let site = builder.build()?;
     let _ = site.set_skip_taskbar(true);
     let _ = site.set_position(LogicalPosition::new(OFFSCREEN, OFFSCREEN));
@@ -298,6 +301,29 @@ fn create_site_window(app: &AppHandle) -> tauri::Result<()> {
 pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling \
 --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --autoplay-policy=no-user-gesture-required";
 
+/// The same flags for every window, plus the go-between's address when it is in use (access.rs).
+pub(crate) fn browser_args(app: &AppHandle) -> String {
+    match access::port(app) {
+        Some(p) => format!("{BROWSER_ARGS} --proxy-server=http://127.0.0.1:{p}"),
+        None => BROWSER_ARGS.to_string(),
+    }
+}
+
+/// The app's own window, as described in tauri.conf.json. It is made here and not by Tauri itself, because its flags depend
+/// on access.rs, and that must run after the check for a second launch.
+fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
+    let conf = app.config().app.windows.iter().find(|w| w.label == "main").expect("in tauri.conf.json").clone();
+    let make = || WebviewWindowBuilder::from_config(app, &conf)?.additional_browser_args(&browser_args(app)).build();
+    let mut made = make();
+    // WebView2 refuses other flags while the browser of the last start is still closing (0x8007139F)
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while made.is_err() && access::flags_changed(app) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        made = make();
+    }
+    made.map(|_| ())
+}
+
 /// Startup failures go to %LOCALAPPDATA%\SoundQuar\startup-error.txt and a message box, so a window
 /// that closes at once still says why. Only the error text, no personal data.
 fn report_startup_error(text: &str) {
@@ -317,11 +343,14 @@ fn report_startup_error(text: &str) {
 
 /// Quits the app: the Discord status is cleared first, so it does not stay up after the app is gone.
 pub(crate) fn quit(app: &AppHandle) {
+    say_goodbye(app);
+    app.exit(0);
+}
+pub(crate) fn say_goodbye(app: &AppHandle) {
     if let Some(d) = app.try_state::<discord::Discord>() {
         d.shutdown();
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
-    app.exit(0);
 }
 
 /// Brings the app's own window to the front (a second launch, the tray).
@@ -330,6 +359,7 @@ pub(crate) fn show_main(app: &AppHandle) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+        seen::check(app, None);
     }
 }
 
@@ -373,6 +403,7 @@ pub fn run() {
                 .build(),
         )
         .manage(tray::CloseToTray::default())
+        .manage(seen::Seen::default())
         .manage(media::Media::default())
         .manage(discord::Discord::start())
         .manage(sitestyle::SiteStyle::default())
@@ -381,9 +412,12 @@ pub fn run() {
         .manage(updater::PendingUpdate::default())
         // Updates (updater.rs): the address and the public key are in tauri.conf.json → plugins.updater
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![sq_post, site_call, set_close_to_tray, media_update, discord_update, discord_config, site_style, custom_css_read, custom_css_write, reveal_file, play_diag, api_log_set, engine::engine_load, engine::engine_crossfade, engine::engine_play, engine::engine_pause, engine::engine_seek, engine::engine_volume, engine::engine_stop, mini_open, mini_close, mini_back, mini_config, site_eval, site_navigate, site_show, updater::update_check, updater::update_install])
+        .invoke_handler(tauri::generate_handler![sq_post, site_call, set_close_to_tray, media_update, discord_update, discord_config, site_style, custom_css_read, custom_css_write, reveal_file, play_diag, api_log_set, engine::engine_load, engine::engine_crossfade, engine::engine_play, engine::engine_pause, engine::engine_seek, engine::engine_volume, engine::engine_stop, mini_open, mini_close, mini_back, mini_config, site_eval, site_navigate, site_show, updater::update_check, updater::update_install, access::access_status, access::access_mode, access::access_restart])
         .setup(|app| {
+            access::start(app.handle());
+            create_main_window(app.handle())?;
             create_site_window(app.handle())?;
+            access::watch(app.handle());
             tray::create(app.handle())?;
             media::start(app.handle());
             keep_main_reachable(app.handle());
@@ -399,13 +433,20 @@ pub fn run() {
             // Closing the app's own window hides it to the tray (when the setting is on, music goes on)
             // or quits everything, including the hidden site window.
             if w.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = e {
-                    if w.app_handle().state::<tray::CloseToTray>().get() {
-                        api.prevent_close();
-                        let _ = w.hide();
-                    } else {
-                        quit(w.app_handle());
+                match e {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        if w.app_handle().state::<tray::CloseToTray>().get() {
+                            api.prevent_close();
+                            let _ = w.hide();
+                            seen::check(w.app_handle(), None);
+                        } else {
+                            quit(w.app_handle());
+                        }
                     }
+                    // minimised or brought back: the page stops or goes on drawing (seen.rs)
+                    WindowEvent::Resized(s) => seen::check(w.app_handle(), Some((s.width, s.height))),
+                    WindowEvent::Focused(_) => seen::check(w.app_handle(), None),
+                    _ => {}
                 }
             }
         })
@@ -424,5 +465,6 @@ mod tests {
         let main = &conf["app"]["windows"][0];
         assert_eq!(main["label"], "main");
         assert_eq!(main["additionalBrowserArgs"].as_str(), Some(super::BROWSER_ARGS));
+        assert_eq!(main["create"], false, "made by create_main_window, after access.rs has decided about the flags");
     }
 }

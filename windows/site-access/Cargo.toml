@@ -1,0 +1,24 @@
+[package]
+name = "site-access"
+version = "0.1.0"
+description = "SoundQuar for Windows: reaches SoundCloud where a provider closes it (protected DNS, a first message sent in pieces)."
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "site_access"
+
+[features]
+# a pretend internet and a pretend provider, for tests only
+pretend = []
+
+[dependencies]
+# the same TLS as the app's own player (ureq); only for protected DNS and for looking whether the site opens
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

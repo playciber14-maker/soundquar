@@ -14,8 +14,9 @@ struct PlayerBar: View {
     var body: some View {
         let s = player.state
         VStack(spacing: 8) {
-            // in a narrow window the names, the volume slider and the gaps get smaller, so every button stays in sight
-            ViewThatFits(in: .horizontal) { row(s, compact: false); row(s, compact: true) }
+            // in a narrow window the names, the volume slider and the gaps get smaller, so every button stays in sight;
+            // in the narrowest one the "open on the site" button steps out
+            ViewThatFits(in: .horizontal) { row(s, .full); row(s, .compact); row(s, .tight) }
 
             // its own layout root: its once-a-second change must not re-lay out the page under the bar
             LayoutIsland { PlayerProgressRow(clock: player.clock, bars: ambience.bars, accent: accent) { player.seek(to: $0) } }
@@ -23,24 +24,26 @@ struct PlayerBar: View {
         }
         .padding(.horizontal, 22).padding(.vertical, 14)
         .frame(height: Self.height)
-        .presetPanel(radius: 30, opacity: SQDesign.preset == .classic ? 0.86 : 0.97)
-        .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
+        .modifier(PlayerBarFrame())
     }
 
-    private func row(_ s: TrackState, compact: Bool) -> some View {
-        HStack(spacing: compact ? 12 : 16) {
-            ArtworkView(url: Artwork.sized(s.artworkURL, "t200x200"), radius: SQDesign.preset == .gothic ? 1 : 12)
+    enum Fit { case full, compact, tight }
+
+    private func row(_ s: TrackState, _ fit: Fit) -> some View {
+        let compact = fit != .full
+        return HStack(spacing: compact ? 12 : 16) {
+            ArtworkView(url: Artwork.sized(s.artworkURL, "t200x200"), radius: SQDesign.look == .gothic ? 1 : SQDesign.look == .ribs ? 4 : 12)
                 .frame(width: 52, height: 52)
                 .pulseGlow(accent, radius: 14)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(s.title).font(.sqDisplay(15, .semibold))
                     .foregroundStyle(Palette.textPrimary).lineLimit(1)
-                Text(SQDesign.preset == .gothic ? s.artist.uppercased() : s.artist)
-                    .font(SQDesign.preset == .gothic ? .custom("Menlo", size: 11) : .sq(12.5))
+                Text(SQDesign.look == .gothic ? s.artist.uppercased() : s.artist)
+                    .font(SQDesign.look == .gothic ? .custom("Menlo", size: 11) : .sq(12.5))
                     .foregroundStyle(Palette.textMuted).lineLimit(1)
             }
-            .frame(width: compact ? 110 : 200, alignment: .leading)
+            .frame(width: fit == .full ? 200 : (fit == .compact ? 110 : 96), alignment: .leading)
             .opacity(s.skipping ? 0.4 : 1)
             .animation(.easeOut(duration: 0.12), value: s.skipping)
 
@@ -48,15 +51,19 @@ struct PlayerBar: View {
 
             Spacer(minLength: 6)
 
-            HStack(spacing: 16) {
+            // shuffle and repeat on the left, the sleep timer and the queue on the right: as wide, so Play stays in the middle
+            HStack(spacing: fit == .full ? 16 : 10) {
                 ShuffleToggle(on: s.shuffle, accent: accent) { player.setShuffle(!player.shuffleWanted) }
+                    .disabled(!s.canShuffle)
+                    .opacity(s.canShuffle ? 1 : 0.35)
+                RepeatToggle(mode: s.repeatMode, accent: accent) { player.cycleRepeat() }
                     .disabled(!s.canShuffle)
                     .opacity(s.canShuffle ? 1 : 0.35)
                 control("backward.fill", 15) { player.send(.previous) }
                 PlayButton(playing: s.playing, accent: accent) { player.send(.toggle) }
                 control("forward.fill", 15) { player.send(.next) }
-                // as wide as shuffle, so Play stays in the middle
                 SleepButton(sleep: player.sleep, canEndWithTrack: s.hasTrack && s.duration > 0, accent: accent)
+                QueueButton(presence: player.presence, accent: accent) { player.toggleQueue() }
             }
 
             Spacer(minLength: 6)
@@ -72,12 +79,14 @@ struct PlayerBar: View {
                 .help("Громкость SoundQuar")
                 if !compact {
                     Text("\(VolumeMath.percent(shown))%")
-                        .font(.custom("Menlo", size: 11)).monospacedDigit()
+                        .font(.sqMono(11)).monospacedDigit()
                         .foregroundStyle(Palette.textSecondary)
                         .frame(width: 38, alignment: .leading)
                 }
-                control("arrow.up.right", 14) { nav.openURL(s.trackURL) }
-                    .help("Открыть трек на сайте")
+                if fit != .tight {
+                    control("arrow.up.right", 14) { nav.openURL(s.trackURL) }
+                        .help("Открыть трек на сайте")
+                }
                 control("pip.enter", 14) { mini.openCard() }
                     .help("Мини-плеер (⇧⌘M)")
             }
@@ -87,6 +96,19 @@ struct PlayerBar: View {
 
     private func control(_ symbol: String, _ size: CGFloat, _ action: @escaping () -> Void) -> some View {
         IconControl(symbol: symbol, size: size, action: action)
+    }
+}
+
+/// The bar floats over the page as a panel; in "На рёбрах" it is the lower rail of the light table, edge to edge.
+private struct PlayerBarFrame: ViewModifier {
+    func body(content: Content) -> some View {
+        if SQDesign.look == .ribs {
+            content.background(Color(hex: RibsColor.rail))
+                .overlay(alignment: .top) { Rectangle().fill(Palette.divider).frame(height: 1.5).allowsHitTesting(false) }
+        } else {
+            content.presetPanel(radius: 30, opacity: SQDesign.look == .classic ? 0.86 : 0.97)
+                .shadow(color: Palette.shade(0.45), radius: 24, y: 10)
+        }
     }
 }
 
@@ -101,9 +123,9 @@ struct ShuffleToggle: View {
         Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: "shuffle").font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(on ? (SQDesign.preset == .classic ? accent : Palette.defaultAccent)
+                    .foregroundStyle(on ? (SQDesign.look == .classic ? accent : Palette.defaultAccent)
                                         : (hover ? Palette.textPrimary : Palette.textMuted))
-                Circle().fill(on ? (SQDesign.preset == .classic ? accent : Palette.defaultAccent) : .clear)
+                Circle().fill(on ? (SQDesign.look == .classic ? accent : Palette.defaultAccent) : .clear)
                     .frame(width: 4, height: 4)
             }
             .frame(width: 30, height: 30)
@@ -126,7 +148,7 @@ struct PlayButton: View {
     var body: some View {
         Button(action: action) {
             ZStack {
-                switch SQDesign.preset {
+                switch SQDesign.look {
                 case .gothic:
                     Rectangle().fill(hover ? Color.black : Color.white)
                         .overlay(Rectangle().stroke(Color.white, lineWidth: 1))
@@ -140,17 +162,17 @@ struct PlayButton: View {
                     AquaGloss(color: accent, pressed: hover)
                 case .glitch:
                     Circle().fill(accent).overlay(Circle().stroke(Palette.accent2, lineWidth: 2).offset(x: -2))
-                case .classic:
+                case .ribs, .classic:
                     Circle().fill(accent)
                 }
                 Image(systemName: playing ? "pause.fill" : "play.fill")
-                    .font(.sq(SQDesign.preset == .cute ? 15 : 18, .bold))
-                    .foregroundStyle(SQDesign.preset == .gothic && hover ? Color.white : Palette.onAccent)
-                    .offset(y: SQDesign.preset == .cute ? 4 : 0)
+                    .font(.sq(SQDesign.look == .cute ? 15 : 18, .bold))
+                    .foregroundStyle(SQDesign.look == .gothic && hover ? Color.white : Palette.onAccent)
+                    .offset(y: SQDesign.look == .cute ? 4 : 0)
             }
             .frame(width: 46, height: 46)
             .pulseGlow(accent, radius: 18)
-            .scaleEffect(SQDesign.preset == .cute && hover ? 1.08 : 1)
+            .scaleEffect(SQDesign.look == .cute && hover ? 1.08 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.5), value: hover)
         }
         .buttonStyle(.plain)
@@ -310,15 +332,17 @@ struct PlayerProgressRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(Clock.format(clock.position)).font(.custom("Menlo", size: 10.5)).monospacedDigit()
+            Text(Clock.format(clock.position)).font(.sqMono(10.5)).monospacedDigit()
                 .foregroundStyle(Palette.textMuted).frame(width: 40, alignment: .trailing)
             let fraction = clock.duration > 0 ? min(1, max(0, clock.position / clock.duration)) : 0
-            if bars.isEmpty {
+            if SQDesign.look == .ribs, !XRayEngine.unavailable {
+                SpineSeekBar(clock: clock, bars: bars, onSeek: seek).frame(height: 28)
+            } else if bars.isEmpty {
                 ProgressTrack(fraction: fraction, accent: accent, enabled: clock.duration > 0, onSeek: seek)
             } else {
                 SmoothWaveSeekBar(clock: clock, bars: bars, accent: accent, onSeek: seek).frame(height: 30)
             }
-            Text(Clock.format(clock.duration)).font(.custom("Menlo", size: 10.5)).monospacedDigit()
+            Text(Clock.format(clock.duration)).font(.sqMono(10.5)).monospacedDigit()
                 .foregroundStyle(Palette.textMuted).frame(width: 40, alignment: .leading)
         }
     }

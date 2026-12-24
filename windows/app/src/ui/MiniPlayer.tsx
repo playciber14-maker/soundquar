@@ -9,6 +9,8 @@ import { Cover } from './art';
 import { Sprite } from './ornaments';
 import { useDesign } from './design';
 import * as I from './icons';
+import { PencilNames, RecordView, SpineSeek } from '../ribs/Spine';
+import { setCurtain } from '../ribs/xray/engine';
 
 const useView = (s: PlayerLike) => useSyncExternalStore(s.subscribeView, s.getView);
 const useSleep = (s: PlayerLike) => useSyncExternalStore(s.subscribeSleep, s.getSleep);
@@ -146,9 +148,15 @@ function Names({ s, big }: { s: PlayerLike; big?: boolean }) {
   );
 }
 
+function MiniTime({ s, end }: { s: PlayerLike; end?: boolean }) {
+  const { pos, duration } = usePosition(s, 4);
+  return <span className={`w-9 shrink-0 text-[12px] tabular-nums text-ink-2 ${end ? '' : 'text-right'}`}>{formatTime(end ? duration : pos)}</span>;
+}
+
 /** The card itself: a big cover, the names, the seek bar and the controls. */
-export function MiniCard({ s, onClose, onDetach }: { s: PlayerLike; onClose: () => void; onDetach: () => void }) {
+export function MiniCard({ s, bars, onClose, onDetach }: { s: PlayerLike; bars: number[]; onClose: () => void; onDetach: () => void }) {
   const v = useView(s);
+  const ribs = useDesign().preset === 'ribs';
   return (
     <div className="sq-panel flex w-[380px] flex-col items-center gap-4 px-7 pt-6 pb-6 shadow-[0_24px_60px_rgba(0,0,0,.45)]" role="dialog" aria-label="Мини-плеер">
       <div className="flex w-full items-center justify-between">
@@ -156,11 +164,18 @@ export function MiniCard({ s, onClose, onDetach }: { s: PlayerLike; onClose: () 
         <span className="font-label text-[11px] tracking-[0.14em] text-ink-3 uppercase">Сейчас играет</span>
         <RoundBtn label="Закрыть (Esc)" onClick={onClose} size={30}><I.Close size={16} /></RoundBtn>
       </div>
-      <div className="aspect-square" style={{ width: 'min(300px, calc(100vh - 340px))' }}>
-        <Cover url={v.track.artwork || null} title={v.track.title} size="t500x500" live className="size-full shadow-[0_12px_30px_rgba(0,0,0,.35)]" />
-      </div>
-      <div className="w-full"><Names s={s} big /></div>
-      <MiniSeek s={s} />
+      {ribs ? <>
+        {/* the record on a lit pane, the title in pencil */}
+        <div className="grid w-full place-items-center bg-content-top py-2"><RecordView s={s} bars={bars} style={{ width: 'min(264px, calc(100vh - 360px))', aspectRatio: '1' }} /></div>
+        <PencilNames s={s} size={34} width={324} center />
+        <div className="flex w-full items-center gap-2"><MiniTime s={s} /><SpineSeek s={s} bars={bars} height={28} className="flex-1" /><MiniTime s={s} end /></div>
+      </> : <>
+        <div className="aspect-square" style={{ width: 'min(300px, calc(100vh - 340px))' }}>
+          <Cover url={v.track.artwork || null} title={v.track.title} size="t500x500" live className="size-full shadow-[0_12px_30px_rgba(0,0,0,.35)]" />
+        </div>
+        <div className="w-full"><Names s={s} big /></div>
+        <MiniSeek s={s} />
+      </>}
       <div className="flex w-full items-center justify-between pb-2">
         <LikeBtn s={s} />
         <RoundBtn label="Предыдущий" onClick={() => s.previous()}><I.Prev size={18} fill /></RoundBtn>
@@ -173,8 +188,10 @@ export function MiniCard({ s, onClose, onDetach }: { s: PlayerLike; onClose: () 
 }
 
 /** The card over the main window: the background blurs smoothly. Esc, a click beside the card or ✕ close it. */
-export function MiniOverlay({ s, open, onClose, onDetach }: { s: PlayerLike; open: boolean; onClose: () => void; onDetach: () => void }) {
+export function MiniOverlay({ s, bars, open, onClose, onDetach }: { s: PlayerLike; bars: number[]; open: boolean; onClose: () => void; onDetach: () => void }) {
   const reduce = useReducedMotion();
+  const overlay = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (!open) return undefined; setCurtain(overlay.current); return () => setCurtain(null); }, [open]);
   useEffect(() => {
     if (!open) return;
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -185,7 +202,7 @@ export function MiniOverlay({ s, open, onClose, onDetach }: { s: PlayerLike; ope
   return (
     <AnimatePresence>
       {open && (
-        <motion.div key="mini-overlay"
+        <motion.div key="mini-overlay" ref={overlay}
           className="absolute inset-0 z-40 grid place-items-center"
           initial={{ backdropFilter: 'blur(0px) saturate(1)', backgroundColor: 'rgba(0,0,0,0)' }}
           animate={{ backdropFilter: 'blur(22px) saturate(1.15)', backgroundColor: 'rgba(0,0,0,0.30)' }}
@@ -194,7 +211,7 @@ export function MiniOverlay({ s, open, onClose, onDetach }: { s: PlayerLike; ope
           onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
         >
           <motion.div initial={reduce ? false : { opacity: 0, scale: 0.94, y: 12 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }} transition={t}>
-            <MiniCard s={s} onClose={onClose} onDetach={onDetach} />
+            <MiniCard s={s} bars={bars} onClose={onClose} onDetach={onDetach} />
           </motion.div>
         </motion.div>
       )}
@@ -203,7 +220,47 @@ export function MiniOverlay({ s, open, onClose, onDetach }: { s: PlayerLike; ope
 }
 
 /** The small window's page (340 × 118). The background drags the window; on hover: close and "back to the app". */
-export function MiniWindowView({ s, onClose, onBack }: { s: PlayerLike; onClose: () => void; onBack: () => void }) {
+export function MiniWindowView(o: { s: PlayerLike; bars: number[]; onClose: () => void; onBack: () => void }) {
+  return useDesign().preset === 'ribs' ? <RibsMini {...o} /> : <PlainMini {...o} />;
+}
+
+/** "На рёбрах": the record on its lit pane, the names and the buttons on the rail, the spine along the bottom. */
+function RibsMini({ s, bars, onClose, onBack }: { s: PlayerLike; bars: number[]; onClose: () => void; onBack: () => void }) {
+  const [choosing, setChoosing] = useState(false);
+  const sl = useSleep(s);
+  return (
+    <div className="group relative flex h-full w-full overflow-hidden bg-side-top">
+      <button type="button" onDoubleClick={onBack} title="Двойной клик: открыть SoundQuar" aria-label="Открыть SoundQuar" className="grid w-[114px] shrink-0 place-items-center bg-content-top">
+        <RecordView s={s} bars={bars} className="pointer-events-none" style={{ width: 104, height: 104 }} />
+      </button>
+      <div data-tauri-drag-region className="flex min-w-0 flex-1 flex-col justify-between pt-1 pr-2.5 pb-1.5 pl-2.5">
+        {choosing ? (
+          <SleepChoices s={s} row onDone={() => setChoosing(false)} extra={<RoundBtn label="Назад" onClick={() => setChoosing(false)} size={22}><I.Close size={12} /></RoundBtn>} />
+        ) : <>
+          <div data-tauri-drag-region><PencilNames s={s} size={25} width={206} /></div>
+          <div data-tauri-drag-region className="flex h-8 items-center gap-0.5">
+            <RoundBtn label="Предыдущий" onClick={() => s.previous()} size={28}><I.Prev size={14} fill /></RoundBtn>
+            <PlayBig s={s} size={30} />
+            <RoundBtn label="Следующий" onClick={() => s.next()} size={28}><I.Next size={14} fill /></RoundBtn>
+            <LikeBtn s={s} size={28} />
+            <RoundBtn label={sl.mode ? `Таймер сна: осталось ${sl.label ?? ''}` : 'Таймер сна'} on={!!sl.mode} onClick={() => setChoosing(true)} size={28}>
+              {sl.label ? <span className="text-[10px] tabular-nums">{sl.label}</span> : <I.Moon size={14} />}
+            </RoundBtn>
+            <div data-tauri-drag-region className="flex-1" />
+            <MiniTime s={s} />
+          </div>
+        </>}
+        <SpineSeek s={s} bars={bars} height={25} />
+      </div>
+      <div className="absolute top-1 right-1 flex gap-0.5 rounded bg-side-top opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+        <RoundBtn label="Вернуть в окно SoundQuar" onClick={onBack} size={22}><I.Expand size={13} /></RoundBtn>
+        <RoundBtn label="Закрыть мини-плеер" onClick={onClose} size={22}><I.Close size={13} /></RoundBtn>
+      </div>
+    </div>
+  );
+}
+
+function PlainMini({ s, onClose, onBack }: { s: PlayerLike; onClose: () => void; onBack: () => void }) {
   const v = useView(s);
   const [choosing, setChoosing] = useState(false);
   const sl = useSleep(s);

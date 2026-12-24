@@ -8,11 +8,12 @@ import { siteOpen } from '../lib/tauri';
 import { TrackRow } from '../ui/common';
 import { PageHeading } from '../ui/PageHead';
 import { useDesign } from '../ui/design';
-import { pageHead } from '../lib/design';
+import { pageHead, isPlain } from '../lib/design';
 import { BiohazardMark, IronCross, Sparkle, Sprite } from '../ui/ornaments';
 import * as I from '../ui/icons';
+import { RibsHistory } from '../ribs/pages/History';
 
-const lineColor = { gothic: '#4d4d4d', cute: 'var(--color-ornament)', y2k: 'color-mix(in srgb, var(--color-ornament) 60%, transparent)', glitch: 'color-mix(in srgb, var(--color-accent) 50%, transparent)', classic: 'color-mix(in srgb, var(--color-accent) 35%, transparent)' } as const;
+const lineColor = { gothic: '#4d4d4d', cute: 'var(--color-ornament)', y2k: 'color-mix(in srgb, var(--color-ornament) 60%, transparent)', glitch: 'color-mix(in srgb, var(--color-accent) 50%, transparent)', ribs: 'var(--color-line)', classic: 'color-mix(in srgb, var(--color-accent) 35%, transparent)', black: 'var(--color-line)', white: 'var(--color-line)', gray: 'var(--color-line)' } as const;
 
 /** The marker of a day on the timeline: a cross (Готика), a pixel x_x face (Creepy cute), a sparkle (Y2K), the biohazard sign (Glitchcore), a dot (Классика). */
 function DayMarker() {
@@ -21,7 +22,7 @@ function DayMarker() {
   if (preset === 'cute') return <Sprite id="xFace" pixel={2.6} />;
   if (preset === 'y2k') return <Sparkle w={18} h={22} fill="var(--color-ornament)" />;
   if (preset === 'glitch') return <span style={{ filter: 'drop-shadow(0 0 5px var(--color-accent))' }}><BiohazardMark size={18} color="var(--color-accent)" /></span>;
-  return <span className="size-3 rounded-full bg-accent" style={{ boxShadow: '0 0 6px var(--color-accent)' }} />;
+  return <span className="size-3 rounded-full bg-accent" style={isPlain(preset) ? undefined : { boxShadow: '0 0 6px var(--color-accent)' }} />;
 }
 
 export function HistoryPage({ model, player, view }: { model: LibraryModel; player: PlayerStore; view: ReturnType<PlayerStore['getView']> }) {
@@ -31,6 +32,7 @@ export function HistoryPage({ model, player, view }: { model: LibraryModel; play
   const history = v.snapshot?.history;
   const days = useMemo(() => (history ? groupHistoryByDay(history, Date.now()) : []), [history]);
   const play = (t: Track) => player.playTracks(t, listWith(t, history?.map((e) => e.track)));
+  if (preset === 'ribs') return <RibsHistory model={model} view={v} days={days} isPlaying={(t) => view.hasTrack && samePage(t.permalinkUrl, view.track.url)} onPlay={play} />;
 
   return (
     <div className="mx-auto flex max-w-[1100px] flex-col gap-6 px-9 py-6" style={{ ['--sq-line-color' as string]: lineColor[preset] }}>

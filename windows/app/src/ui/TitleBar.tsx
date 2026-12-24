@@ -22,7 +22,7 @@ export function TitleBar() {
   }, []);
   const btn = 'grid h-8 w-[46px] place-items-center text-ink-2 transition-colors hover:text-ink';
   return (
-    <div data-tauri-drag-region className="flex h-8 shrink-0 select-none items-center bg-gradient-to-r from-side-top from-[72px] to-content-top">
+    <div data-tauri-drag-region className="sq-titlebar flex h-8 shrink-0 select-none items-center bg-gradient-to-r from-side-top from-[72px] to-content-top">
       <div data-tauri-drag-region className="pointer-events-none flex-1" />
       <button type="button" aria-label="Свернуть" title="Свернуть" onClick={() => void win?.minimize()} className={`${btn} hover:bg-fade/10`}>
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1"><path d="M0 5.5h10" /></svg>

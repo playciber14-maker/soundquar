@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { counts, motionMode, rnd, slowFactor, type Motion } from '../lib/backdrop';
 import type { PresetId } from '../lib/design';
+import { onWindowSeen, windowSeen } from '../lib/seen';
 import { cornerThorns, tribalCorner, sparkle, butterfly } from '../lib/shapes';
 import { useDesign } from './design';
 import { Sprite } from './ornaments';
@@ -23,9 +24,7 @@ export function useReduceMotion(): boolean {
 }
 /** True while the window cannot be seen (hidden to the tray, minimised or on another desktop). */
 export function useHidden(): boolean {
-  const [h, setH] = useState(() => typeof document !== 'undefined' && document.hidden);
-  useEffect(() => { const on = () => setH(document.hidden); document.addEventListener('visibilitychange', on); return () => document.removeEventListener('visibilitychange', on); }, []);
-  return h;
+  return !useSyncExternalStore(onWindowSeen, windowSeen);
 }
 
 /** Sparse grey speckle, drawn once: photocopy noise. */
@@ -270,7 +269,7 @@ export function LiveBackdrop({ tint = null }: { tint?: string | null }) {
   const calm = effects === 'calm', slow = slowFactor(calm);
   const layers = useMemo(() => {
     const p = { w: size.w, h: size.h, calm, slow };
-    const by: Record<PresetId, ReactNode> = { gothic: <Gothic {...p} />, cute: <Cute {...p} />, y2k: <Y2K {...p} />, glitch: <Glitch {...p} />, classic: <Classic {...p} tint={tint} /> };
+    const by: Record<PresetId, ReactNode> = { gothic: <Gothic {...p} />, cute: <Cute {...p} />, y2k: <Y2K {...p} />, glitch: <Glitch {...p} />, ribs: null, classic: <Classic {...p} tint={tint} />, black: null, white: null, gray: null };
     return by[preset];
   }, [preset, size.w, size.h, calm, slow, tint]);
   return <div ref={ref} className="sq-live" data-motion={mode} aria-hidden>{layers}</div>;

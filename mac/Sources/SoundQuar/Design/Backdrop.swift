@@ -36,7 +36,9 @@ enum Backdrop {
         case .cute: cute(&ctx, size, t, level, tint, calm, still)
         case .y2k: y2k(&ctx, size, level, calm)
         case .glitch: glitch(&ctx, size, level, calm)
+        case .ribs: break                                     // an even light table: the X-rays themselves are the life of the page
         case .classic: classic(&ctx, size, t, level, tint, still)
+        case .black, .white, .gray: break                     // one flat colour
         }
     }
 

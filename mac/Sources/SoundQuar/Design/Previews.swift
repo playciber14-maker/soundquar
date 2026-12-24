@@ -8,6 +8,14 @@ enum AppMode {
     nonisolated(unsafe) static var preview = false
     /// Picture renders draw the background as one still frame (layer animations cannot be captured).
     nonisolated(unsafe) static var stillBackdrop = false
+    /// SQ_PREVIEW_LIT=2: the bone or finger under the pointer in a preview picture.
+    static var previewLit: Int? { preview ? ProcessInfo.processInfo.environment["SQ_PREVIEW_LIT"].flatMap(Int.init) : nil }
+    /// Today, or the day a preview picture is made for (SQ_PREVIEW_DATE=2027-07-01).
+    static var now: Date {
+        guard preview, let s = ProcessInfo.processInfo.environment["SQ_PREVIEW_DATE"] else { return Date() }
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX")
+        return f.date(from: s) ?? Date()
+    }
 }
 
 /// Made-up data for preview renders. No real user, artist or track: names are invented,
@@ -29,13 +37,25 @@ enum PreviewFixtures {
         "Moonlit Choir", "Пыль на органе", "Cute but Cursed", "Тихий склеп", "Velvet Requiem",
     ]
 
+    /// SQ_PREVIEW_CASE=hard (long, Japanese and empty titles, no pictures) | empty (nothing saved yet) | one (a single genre).
+    private static let special = AppMode.preview ? ProcessInfo.processInfo.environment["SQ_PREVIEW_CASE"] : nil
+    private static let hardTitles = ["A very long title of a very long song that never ends (feat. Somebody Else) [Extended Mix]", "夜に駆ける", "", "Love 🖤",
+                                     "Supercalifragilisticexpialidociousandsomemoreletters", "ВСЁ ЗАГЛАВНЫМИ, И ДЛИННО: КОЛОКОЛА ПОД ВОДОЙ, ЧАСТЬ ВТОРАЯ", "x"]
+
     static func track(_ i: Int, daysAgo: Double = 0, plays: Int? = nil) -> Track {
+        if special == "hard" {
+            let bare = i % 3 == 1
+            return Track(json: ["id": 9000 + i, "title": hardTitles[i % hardTitles.count], "genre": i % 2 == 0 ? "Folk & Singer-Songwriter & Something Else" : "ダンス",
+                                "duration": [3_000, 7_200_000, 180_000, 42_000][i % 4], "artwork_url": bare ? NSNull() : url("art/\(i % 12).jpg") as Any, "permalink_url": url("t/\(i)"),
+                                "playback_count": [0, 12_345_678, 999][i % 3], "created_at": "2026-12-01T00:00:00Z",
+                                "user": ["id": 101 + i % 8, "username": i % 4 == 2 ? "宇多田ヒカル & The Orchestra of Very Long Names" : "x", "avatar_url": bare ? NSNull() : url("avatar/1.jpg") as Any]] as [String: Any])!
+        }
         let a = artists[i % artists.count]
         let created = Date().addingTimeInterval(-daysAgo * 86_400)
         let json: [String: Any] = [
             "id": 9000 + i,
             "title": titles[i % titles.count],
-            "genre": genres[i % genres.count],
+            "genre": special == "one" ? "Phonk" : genres[i % genres.count],
             "duration": 150_000 + (i * 17_000) % 120_000,
             "artwork_url": url("art/\(i % 12).jpg"),
             "permalink_url": url("t/\(i)"),
@@ -48,7 +68,8 @@ enum PreviewFixtures {
     }
 
     static func playlist(_ i: Int, title: String, album: Bool = false, owner: String = "Пепел Собора") -> PlaylistItem {
-        PlaylistItem(libraryItem: ["playlist": [
+        let title = special == "hard" ? hardTitles[(i + 3) % hardTitles.count] : title
+        return PlaylistItem(libraryItem: ["playlist": [
             "id": 7000 + i, "title": title, "track_count": 8 + i * 3, "artwork_url": url("art/\((i + 5) % 12).jpg"),
             "permalink_url": url("p/\(i)"), "is_album": album, "public": i % 3 != 0,
             "user": ["id": 101, "username": owner],
@@ -86,6 +107,11 @@ enum PreviewFixtures {
     }
 
     static var library: LibraryModel.Snapshot {
+        if special == "empty" {
+            return LibraryModel.Snapshot(profile: UserProfile(id: 1, username: "Полуночник", avatarURL: nil), fingerprint: GenreStats.fingerprint(tracks: []), recent: [], liked: [], likedPool: [],
+                                         month: LibraryModel.MonthStats(), ownPlaylists: [], likedPlaylists: [], likedAlbums: [], artists: [], fresh: [], likedCount: 0, historyCount: 0,
+                                         topArtists: [], history: [])
+        }
         let recent = (0..<12).map { track($0, daysAgo: Double($0) * 0.3) }
         let liked = (4..<20).map { track($0, daysAgo: Double($0) * 3) }
         let fresh = (0..<8).map { track($0 + 10, daysAgo: Double($0) * 2 + 0.5) }
@@ -109,14 +135,17 @@ enum PreviewFixtures {
 
     static var catalog: CatalogModel.Snapshot {
         let lib = library
-        let charts = ["Hip Hop", "Drum & Bass", "Ambient", "Electronic", "Trap", "House"].enumerated()
+        let names = ["Hip Hop", "Drum & Bass", "Ambient", "Electronic", "Trap", "House", "All Genres", "R&B", "Pop", "Dubstep", "Downtempo", "Techno",
+                     "Classical", "Country", "Danceable", "Deep House", "Disco", "Folk & Singer-Songwriter", "Indie", "Jazz & Blues", "Latin", "Metal", "Piano", "Reggae", "Rock", "Soundtrack", "Trance", "Triphop", "World", "Dancehall"]
+        let count = ProcessInfo.processInfo.environment["SQ_PREVIEW_CHARTS"].flatMap(Int.init) ?? 6
+        let charts = names.prefix(count).enumerated()
             .map { catalogPlaylist(20 + $0.offset, title: "Тренды: \($0.element)", system: true, genre: $0.element, tracks: 30) }
         let curated = CatalogSection(id: "curated", title: "Curated by SoundCloud", description: "",
                                      items: (0..<6).map { catalogPlaylist($0, title: ["Полночь", "Hex & Lace", "Тёмный сироп", "Crypt Pop", "Колыбельные", "Neon Grave"][$0]) })
         let mixes = CatalogSection(id: "mixes", title: "Made for you", description: "",
                                    items: [catalogPlaylist(40, title: "Your Mix 1", system: true), catalogPlaylist(41, title: "Your Mix 2", system: true)])
         let taste = (lib.fingerprint?.shares.filter { !$0.isOther }.prefix(2) ?? []).enumerated().map { i, g in
-            CatalogModel.TasteRow(genre: g, chart: charts[i], related: false, tracks: (0..<8).map { track($0 + i * 5) })
+            CatalogModel.TasteRow(genre: g, chart: charts.isEmpty ? catalogPlaylist(20, title: "Тренды", system: true, genre: "Hip Hop") : charts[i], related: false, tracks: (0..<8).map { track($0 + i * 5) })
         }
         return CatalogModel.Snapshot(sections: [mixes, curated], charts: charts, showcase: curated.items.first,
                                      taste: taste, skippedGenres: ["Witch House"])
@@ -135,7 +164,20 @@ enum PreviewFixtures {
         let t = track(0)
         return TrackState(title: t.title, artist: t.artist, artworkURL: t.artworkURL, trackURL: t.permalinkURL,
                           duration: t.durationMs / 1000, position: 64, playing: true, liked: true, canLike: true,
-                          shuffle: true, canShuffle: true)
+                          shuffle: true, canShuffle: true, repeatMode: .all)
+    }
+
+    /// The queue screen: two tracks put in by hand, the rest of the list, then similar tracks.
+    static var queue: (current: QueueEntry, upcoming: [QueueEntry]) {
+        var n = 0
+        func e(_ i: Int, _ s: QueueEntry.Source, queued: Bool = false) -> QueueEntry {
+            n += 1
+            return QueueEntry(id: n, track: track(i), source: s, queued: queued)
+        }
+        let cur = e(0, .list)
+        let up = [e(7, .other, queued: true), e(3, .list, queued: true)] + (1...6).filter { $0 != 3 }.map { e($0, .list) }
+            + (12...14).map { e($0, .related) }
+        return (cur, up)
     }
 
     // MARK: Drawn assets
@@ -221,14 +263,18 @@ enum PreviewRenderer {
         for preset in presets {
             let onlyPages = ProcessInfo.processInfo.environment["SQ_PREVIEW_PAGES"]?.split(separator: ",").map(String.init)
             for p in pages where onlyPages == nil || onlyPages!.contains(p.name) {
-                for (suffix, size) in [("", NSSize(width: 1440, height: 900)), ("-full", NSSize(width: 1440, height: 2600))] {
+                // SQ_PREVIEW_SIZE=860x560 draws only this window size
+                let one = ProcessInfo.processInfo.environment["SQ_PREVIEW_SIZE"]?.split(separator: "x").compactMap { Double($0) } ?? []
+                let sizes = one.count == 2 ? [("-\(Int(one[0]))x\(Int(one[1]))", NSSize(width: one[0], height: one[1]))] : [("", NSSize(width: 1440, height: 900)), ("-full", NSSize(width: 1440, height: 2600))]
+                for (suffix, size) in sizes {
                     let file = dir.appendingPathComponent("\(preset.rawValue)-\(p.name)\(suffix).png")
                     if render(preset: preset, page: p.page, size: size, to: file) { print("wrote", file.path) }
                     else { print("FAILED", file.path); failures += 1 }
                 }
             }
-            // the player card (its blur cannot be captured), the small window, and the player bar in the narrowest window
-            for name in ["card", "mini", "narrow"] where onlyPages == nil || onlyPages!.contains(name) {
+            // the player card (its blur cannot be captured), the small window, the player bar in the narrowest window, and the
+            // queue screen (also in the narrowest window)
+            for name in ["card", "mini", "narrow", "queue", "queue-narrow"] where onlyPages == nil || onlyPages!.contains(name) {
                 let file = dir.appendingPathComponent("\(preset.rawValue)-\(name).png")
                 if renderMini(preset: preset, name, to: file) { print("wrote", file.path) }
                 else { print("FAILED", file.path); failures += 1 }
@@ -254,15 +300,24 @@ enum PreviewRenderer {
             defer { w.orderOut(nil); w.close() }
             return capture(w.contentView!, to: file)
         }
-        let (window, host, player, _) = makeWindow(page: .home, size: name == "narrow" ? NSSize(width: 860, height: 560) : NSSize(width: 1200, height: 800),
-                                                   cardOpen: name == "card")
+        let narrow = name == "narrow" || name == "queue-narrow"
+        let (window, host, player, _) = makeWindow(page: .home, size: narrow ? NSSize(width: 860, height: 560) : NSSize(width: 1200, height: 800),
+                                                   cardOpen: name == "card", queueOpen: name.hasPrefix("queue"))
         player.sleep.start(.minutes(45))
         defer { player.sleep.cancel(); window.orderOut(nil); window.close() }
         return capture(host, to: file)
     }
 
+    /// Covers are prepared away from the main thread: the picture waits for the last one (at most 12 s).
+    private static func settle() {
+        let end = Date().addingTimeInterval(12)
+        repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.3)) } while ImageCache.shared.busy && Date() < end
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    }
+
     private static func capture(_ view: NSView, to file: URL) -> Bool {
         RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        settle()
         view.layoutSubtreeIfNeeded()
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
         view.cacheDisplay(in: view.bounds, to: rep)
@@ -280,6 +335,7 @@ enum PreviewRenderer {
     /// measured over a few seconds in an off-screen window, on made-up data.
     static func bench(seconds: Double = 8) -> Int32 {
         AppMode.preview = true
+        XRayView.unseen = true
         NSApplication.shared.setActivationPolicy(.accessory)
         if ProcessInfo.processInfo.environment["SQ_BENCH_NOPULSE"] == nil { pulse.start(motion: motion, ambience: ambience) }
         func cpu() -> Double {
@@ -304,17 +360,31 @@ enum PreviewRenderer {
         return 0
     }
 
-    static func makeWindow(page: NavigationModel.Page, size: NSSize, onScreen: Bool = false, cardOpen: Bool = false)
+    static func makeWindow(page: NavigationModel.Page, size: NSSize, onScreen: Bool = false, cardOpen: Bool = false, queueOpen: Bool = false)
         -> (NSWindow, NSHostingView<RootView>, NowPlayingBridge, NavigationModel) {
         let nav = NavigationModel()
         nav.page = page
         let api = SCApi()
         let library = LibraryModel(api: api); library.showPreview(PreviewFixtures.library)
         let catalog = CatalogModel(api: api); catalog.showPreview(PreviewFixtures.catalog)
+        // SQ_PREVIEW_SEARCH=tracks|playlists|users|empty|loading draws the search instead of the Catalog (SQ_PREVIEW_QUERY: the words)
+        switch ProcessInfo.processInfo.environment["SQ_PREVIEW_SEARCH"] {
+        case "tracks": catalog.showPreview(results: .tracks((0..<14).map { PreviewFixtures.track($0) }))
+        case "playlists": catalog.showPreview(results: .playlists((0..<9).map { PreviewFixtures.catalogPlaylist($0, title: ["Полночь", "Hex & Lace", "Тёмный сироп"][$0 % 3]) }))
+        case "users": catalog.showPreview(results: .users(PreviewFixtures.library.artists))
+        case "empty": catalog.showPreview(results: .tracks([]))
+        case "loading": catalog.showPreview(results: .loading)
+        default: break
+        }
         let home = HomeModel(api: api, catalog: catalog); home.showPreview(PreviewFixtures.home)
         let playlist = PlaylistModel(api: api); playlist.showForPreview(PreviewFixtures.playlistRef, tracks: PreviewFixtures.playlistTracks)
         nav.playlists = playlist
         let player = NowPlayingBridge(); player.showPreview(PreviewFixtures.playing)
+        if queueOpen {                                   // open before the window is made: no appearing animation in the picture
+            let q = PreviewFixtures.queue
+            player.queue.showPreview(current: q.current, upcoming: q.upcoming, repeatMode: .off)
+            player.showQueueForPreview()
+        }
         ambience.waveformFor = { _ in URL(string: "https://\(PreviewFixtures.host)/wave/0.json") }
         ambience.update(PreviewFixtures.playing)
         let mini = MiniPlayer()
@@ -349,7 +419,7 @@ enum PreviewRenderer {
         let (window, host, _, _) = makeWindow(page: page, size: size)
         RunLoop.main.run(until: Date().addingTimeInterval(1.2))   // layout, onAppear, waveform tasks
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        settle()
 
         defer { window.orderOut(nil); window.close() }
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return false }

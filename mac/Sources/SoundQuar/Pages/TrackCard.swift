@@ -9,6 +9,15 @@ extension EnvironmentValues {
     }
 }
 
+private struct PlayingPageKey: EnvironmentKey { static let defaultValue: URL? = nil }
+extension EnvironmentValues {
+    /// Page of the playing track (set by RootView).
+    var playingPage: URL? {
+        get { self[PlayingPageKey.self] }
+        set { self[PlayingPageKey.self] = newValue }
+    }
+}
+
 /// Remote artwork with a soft placeholder. Gothic shows covers black and white with photocopy grain;
 /// creepy cute shows them in big pixels with a pink dot screen. Both turn normal on hover and for the
 /// playing track.
@@ -29,23 +38,23 @@ struct ArtworkView: View {
         // a picture made before (this page shown earlier) appears at once, without the placeholder
         _color = State(initialValue: ImageCache.shared.cached(url, .color))
         _alt = State(initialValue: Self.altVariant.flatMap { ImageCache.shared.cached(url, $0) })
-        _splitImage = State(initialValue: SQDesign.preset == .glitch ? ImageCache.shared.cached(url, .split) : nil)
+        _splitImage = State(initialValue: SQDesign.look == .glitch ? ImageCache.shared.cached(url, .split) : nil)
     }
 
     /// The version of every cover the current preset shows (nil: the colour picture only).
     static var presetVariant: ImageCache.Variant? { altVariant }
     private static var altVariant: ImageCache.Variant? {
-        switch SQDesign.preset { case .gothic: return .mono; case .cute: return .tiny; case .glitch: return .hot; case .classic, .y2k: return nil }
+        switch SQDesign.look { case .gothic: return .mono; case .cute: return .tiny; case .glitch: return .hot; case .ribs: return .film; case .classic, .y2k: return nil }
     }
     private var isPlaying: Bool { Artwork.base(url) != nil && Artwork.base(url) == Artwork.base(playing) }
     /// The black-and-white / pixel version is shown unless hovered or playing.
     private var showAlt: Bool {
-        if SQDesign.preset == .glitch { return true }          // always blown-out; hover/playing adds the split
+        if SQDesign.look == .glitch { return true }          // always blown-out; hover/playing adds the split
         return Self.altVariant != nil && !hover && !isPlaying
     }
     /// Glitchcore: violet and green copies slip sideways on hover and on the playing cover.
-    private var split: Bool { SQDesign.preset == .glitch && (hover || isPlaying) }
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .continuous) }
+    private var split: Bool { SQDesign.look == .glitch && (hover || isPlaying) }
+    private var shape: SoftRect { SoftRect(radius: radius) }
 
     var body: some View {
         ZStack {
@@ -59,7 +68,7 @@ struct ArtworkView: View {
             }
             if let alt {
                 Group {
-                    if SQDesign.preset == .cute {
+                    if SQDesign.look == .cute {
                         Image(decorative: alt, scale: 1).resizable().interpolation(.none)
                             .overlay(DotGrid(color: Color(hex: 0xff4f9a).opacity(0.28), step: 5))
                     } else {
@@ -72,7 +81,7 @@ struct ArtworkView: View {
                         .transition(.opacity)
                 }
             }
-            if SQDesign.preset == .y2k { GlossShine() }
+            if SQDesign.look == .y2k { GlossShine() }
         }
         .clipShape(shape)
         .overlay {
@@ -94,7 +103,7 @@ struct ArtworkView: View {
                 loadedURL = url
                 color = ImageCache.shared.cached(url, .color)
                 alt = Self.altVariant.flatMap { ImageCache.shared.cached(url, $0) }
-                splitImage = SQDesign.preset == .glitch ? ImageCache.shared.cached(url, .split) : nil
+                splitImage = SQDesign.look == .glitch ? ImageCache.shared.cached(url, .split) : nil
             }
             if color == nil { color = await ImageCache.shared.load(url, .color) }
             if alt == nil, let v = Self.altVariant { alt = await ImageCache.shared.load(url, v) }
@@ -106,16 +115,17 @@ struct ArtworkView: View {
 struct TrackCard: View {
     /// Corner radius of card covers in the current preset.
     static var cardRadius: CGFloat {
-        switch SQDesign.preset { case .gothic: return 1; case .cute: return 0; case .glitch: return 3; case .y2k: return 16; case .classic: return 18 }
+        switch SQDesign.look { case .gothic: return 1; case .cute: return 0; case .glitch: return 3; case .ribs: return 4; case .y2k: return 16; case .classic: return 18 }
     }
 
     let track: Track
     let accent: Color
     var size: CGFloat = 190
     private var shadowColor: Color {
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .y2k: return Color(hex: 0x1f4fd8).opacity(hover ? 0.35 : 0.18)
         case .glitch: return Color(hex: 0xb026ff).opacity(hover ? 0.7 : 0.3)
+        case .ribs: return Color(hex: RibsColor.ink).opacity(hover ? 0.32 : 0.16)
         default: return .black.opacity(0.35)
         }
     }
@@ -123,22 +133,26 @@ struct TrackCard: View {
     @State private var hover = false
 
     var body: some View {
+        if SQDesign.look == .ribs { RibsTrackCard(track: track, size: size, onOpen: onOpen) } else { plain }
+    }
+
+    private var plain: some View {
         Button(action: onOpen) {
             VStack(alignment: .leading, spacing: 10) {
                 ZStack {
                     ArtworkView(url: Artwork.sized(track.artworkURL ?? track.artistAvatarURL), radius: Self.cardRadius)
                         .frame(width: size, height: size)
                         .overlay {
-                            switch SQDesign.preset {
+                            switch SQDesign.look {
                             case .gothic: Rectangle().stroke(Color(white: hover ? 1 : 0.3), lineWidth: 1)
                             case .cute: PixelRect(step: 5).stroke(Palette.ornament, lineWidth: 2)
                             case .y2k: RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous)
                                 .stroke(Palette.ornament, lineWidth: hover ? 3 : 2)
                             case .glitch: Rectangle().stroke(hover ? Palette.defaultAccent : Palette.defaultAccent.opacity(0.3), lineWidth: 1)
-                            case .classic: EmptyView()
+                            case .ribs, .classic: EmptyView()
                             }
                         }
-                        .shadow(color: shadowColor, radius: 14, y: SQDesign.preset == .glitch ? 0 : 8)
+                        .shadow(color: shadowColor, radius: 14, y: SQDesign.look == .glitch ? 0 : 8)
                     if hover {
                         Circle().fill(Color.white).frame(width: 52, height: 52)
                             .overlay(Image(systemName: "play.fill").font(.sq(18)).foregroundStyle(.black).offset(x: 2))
@@ -155,6 +169,7 @@ struct TrackCard: View {
         }
         .buttonStyle(.plain)
         .pageHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
+        .trackQueueMenu(track)
     }
 }
 
@@ -167,12 +182,16 @@ struct PlaylistCard: View {
     @State private var hover = false
 
     var body: some View {
+        if SQDesign.look == .ribs { RibsPlaylistCard(item: item, size: size, onOpen: onOpen, onPlay: onPlay) } else { plain }
+    }
+
+    private var plain: some View {
         Button(action: onOpen) {
             VStack(alignment: .leading, spacing: 10) {
                 ZStack(alignment: .bottomTrailing) {
                     ArtworkView(url: Artwork.sized(item.artworkURL), radius: TrackCard.cardRadius)
                         .frame(width: size, height: size)
-                        .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
+                        .shadow(color: SQDesign.look == .ribs ? .black.opacity(0.14) : Palette.shade(0.35), radius: 14, y: 8)
                         .overlay(alignment: .topLeading) {
                             HStack(spacing: 6) {
                                 if item.isAlbum { Chip(text: "АЛЬБОМ", symbol: "opticaldisc") }
@@ -211,8 +230,8 @@ struct CoverPlayButton: View {
             Image(systemName: "play.fill").font(.system(size: 17, weight: .bold))
                 .foregroundStyle(Palette.onAccent)
                 .frame(width: 46, height: 46)
-                .background(Circle().fill(SQDesign.preset == .classic ? accent : Palette.defaultAccent))
-                .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                .background(Circle().fill(SQDesign.look == .classic ? accent : Palette.defaultAccent))
+                .shadow(color: Palette.shade(0.35), radius: 8, y: 3)
                 .scaleEffect(hover ? 1.08 : 1)
         }
         .buttonStyle(.plain)
@@ -227,11 +246,15 @@ struct ArtistCard: View {
     @State private var hover = false
 
     var body: some View {
+        if SQDesign.look == .ribs { RibsArtistCard(artist: artist, size: 170, onOpen: onOpen) } else { plain }
+    }
+
+    private var plain: some View {
         Button(action: onOpen) {
             VStack(spacing: 10) {
-                ArtworkView(url: Artwork.sized(artist.avatarURL), radius: SQDesign.preset == .classic ? 70 : TrackCard.cardRadius)
+                ArtworkView(url: Artwork.sized(artist.avatarURL), radius: SQDesign.look == .classic ? 70 : TrackCard.cardRadius)
                     .frame(width: 124, height: 124)
-                    .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
+                    .shadow(color: SQDesign.look == .ribs ? .black.opacity(0.14) : Palette.shade(0.35), radius: 12, y: 6)
                     .scaleEffect(hover ? 1.04 : 1)
                 Text(artist.name).font(.sq(14, .semibold))
                     .foregroundStyle(Palette.textPrimary).lineLimit(1)
@@ -279,7 +302,7 @@ struct SyncPill: View {
     let shownFrom: Date?
     let error: String?
 
-    private static let time: DateFormatter = {
+    static let time: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")
         f.doesRelativeDateFormatting = true
@@ -342,10 +365,14 @@ struct TrackRow: View {
     @State private var hover = false
 
     var body: some View {
+        if SQDesign.look == .ribs { RibsTrackRow(track: track, lead: lead, trailing: trailing, playing: playing, action: action) } else { plain }
+    }
+
+    private var plain: some View {
         Button(action: action) {
             HStack(spacing: 14) {
                 if let lead {
-                    Text(lead).font(.custom("Menlo", size: 12.5)).foregroundStyle(playing ? Palette.accent2 : Palette.textMuted)
+                    Text(lead).font(.sqMono(12.5)).foregroundStyle(playing ? Palette.accent2 : Palette.textMuted)
                         .frame(minWidth: 26, alignment: .trailing).lineLimit(1)
                 }
                 ArtworkView(url: Artwork.sized(track.artworkURL ?? track.artistAvatarURL), radius: coverRadius)
@@ -353,13 +380,13 @@ struct TrackRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(track.title.isEmpty ? "Без названия" : track.title)
                         .font(.sq(14.5, .medium)).foregroundStyle(playing ? Palette.accent2 : Palette.textPrimary).lineLimit(1)
-                    Text(SQDesign.preset == .gothic ? track.artist.uppercased() : track.artist)
-                        .font(SQDesign.preset == .gothic ? .custom("Menlo", size: 11) : .sq(13))
+                    Text(SQDesign.look == .gothic ? track.artist.uppercased() : track.artist)
+                        .font(SQDesign.look == .gothic ? .custom("Menlo", size: 11) : .sq(13))
                         .foregroundStyle(Palette.textSecondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 if let trailing {
-                    Text(trailing).font(.custom("Menlo", size: 12)).foregroundStyle(Palette.textMuted).lineLimit(1)
+                    Text(trailing).font(.sqMono(12)).foregroundStyle(Palette.textMuted).lineLimit(1)
                 }
             }
             .padding(.vertical, 6).padding(.horizontal, 10)
@@ -368,14 +395,15 @@ struct TrackRow: View {
         }
         .buttonStyle(.plain)
         .pageHover { hover = $0 }
+        .trackQueueMenu(track)
     }
 
     private var coverRadius: CGFloat {
-        switch SQDesign.preset { case .gothic: return 1; case .cute: return 0; case .glitch: return 3; case .classic, .y2k: return 10 }
+        switch SQDesign.look { case .gothic: return 1; case .cute: return 0; case .glitch, .ribs: return 3; case .classic, .y2k: return 10 }
     }
 
     @ViewBuilder private var rowBackground: some View {
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .gothic:
             Rectangle().fill(Palette.ink.opacity(hover || playing ? 0.08 : 0))
                 .overlay(alignment: .leading) { if hover || playing { Rectangle().fill(Color.white).frame(width: 2) } }
@@ -387,6 +415,9 @@ struct TrackRow: View {
         case .glitch:
             Rectangle().fill(Palette.accent2.opacity(hover || playing ? 0.14 : 0))
                 .overlay(alignment: .leading) { if hover || playing { Rectangle().fill(Palette.defaultAccent).frame(width: 2) } }
+        case .ribs:
+            Rectangle().fill(Palette.ornament.opacity(hover || playing ? 0.07 : 0))
+                .overlay(alignment: .leading) { if playing { Rectangle().fill(Palette.defaultAccent).frame(width: 3) } }
         case .classic:
             RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.ink.opacity(hover || playing ? 0.07 : 0))
         }

@@ -233,7 +233,7 @@ struct PageTitle: View {
     var size: CGFloat = 42
 
     var body: some View {
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .y2k:
             HStack(spacing: 12) {
                 Sparkle().fill(Palette.ornament).frame(width: size * 0.5, height: size * 0.6)
@@ -274,7 +274,7 @@ struct PresetKicker: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .glitch:
             Text(">> " + text.uppercased() + "_").font(.sqLabel(11.5, .bold)).tracking(1.5).foregroundStyle(Palette.defaultAccent)
         default:

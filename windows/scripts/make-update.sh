@@ -3,8 +3,7 @@
 # latest.json that soundcloud-mac/scripts/make-update.sh started (or starts one). Publishes nothing.
 #
 #   (build first, from this folder:)
-#   LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH="$HOME/.cargo/bin:/opt/homebrew/opt/llvm/bin:$PATH" \
-#     npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
+#   ./scripts/build-win.sh
 #   ./scripts/make-update.sh 0.9.1 notes.md ../soundcloud-mac/build/update/latest.json
 #
 # The secret key: ~/.soundquar-signing/windows-updater.key (or SQ_SIGNING_KEY), no password. Its contents are never printed.

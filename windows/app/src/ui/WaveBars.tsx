@@ -22,10 +22,11 @@ export function WaveBars({ bars, progress, height = 32 }: { bars: number[]; prog
     g.clearRect(0, 0, w, h);
     const n = bars.length, step = w / n, bw = Math.max(1, step - 1.5);
     const style = getComputedStyle(c);
-    const on = style.getPropertyValue('--color-accent').trim() || '#b44cf0';
+    const on = style.getPropertyValue('--color-accent').trim() || '#b44cf0', rest = style.getPropertyValue('--color-fade').trim() || '#ffffff';
     for (let i = 0; i < n; i++) {
       const bh = Math.max(3, bars[i] * (h - 2));
-      g.fillStyle = (i + 0.5) / n <= progress ? on : 'rgba(255,255,255,0.22)';
+      const played = (i + 0.5) / n <= progress;
+      g.fillStyle = played ? on : rest; g.globalAlpha = played ? 1 : 0.22;       // black on the light looks, white on the dark ones
       g.beginPath();
       g.roundRect(i * step, (h - bh) / 2, bw, bh, Math.min(1.5, bw / 2));
       g.fill();

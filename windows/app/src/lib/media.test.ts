@@ -5,7 +5,7 @@ import { EMPTY_STATE } from './player';
 
 const view = (o: Partial<PlayerView['track']> = {}, has = true): PlayerView => {
   const { position: _p, ...rest } = EMPTY_STATE;
-  return { track: { ...rest, title: 'Song', artist: 'Art', artwork: 'https://i1.sndcdn.com/artworks-x-large.jpg', duration: 200, playing: true, ...o }, hasTrack: has, skipping: false, starting: false, notice: null, volume: 1, muted: false, shuffleWanted: false };
+  return { track: { ...rest, title: 'Song', artist: 'Art', artwork: 'https://i1.sndcdn.com/artworks-x-large.jpg', duration: 200, playing: true, ...o }, hasTrack: has, skipping: false, starting: false, notice: null, volume: 1, muted: false, shuffleWanted: false, repeatWanted: 'off', queueOpen: false };
 };
 const clock = (o: Partial<ClockState> = {}): ClockState => ({ position: 30, at: 10_000, duration: 200, playing: true, ...o });
 

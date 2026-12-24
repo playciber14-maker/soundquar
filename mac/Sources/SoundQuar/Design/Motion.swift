@@ -26,8 +26,11 @@ final class MotionGate: ObservableObject {
     @Published private(set) var windowVisible = true
 
     private var observers: [NSObjectProtocol] = []
+    /// The app's gate, for views that no SwiftUI environment reaches (the X-ray views).
+    private(set) static weak var current: MotionGate?
 
     init() {
+        defer { Self.current = self }
         level = UserDefaults.standard.string(forKey: "effectsLevel").flatMap(EffectsLevel.init(rawValue:)) ?? .full
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -56,6 +59,8 @@ final class Ambience: ObservableObject {
     @Published private(set) var bars: [Double] = []
     /// Cover of the playing track (gothic shows it in colour while every other cover is black and white).
     @Published private(set) var playingArtwork: URL?
+    /// Its page ("На рёбрах" lights the record of exactly this track, not of every track with the same cover).
+    @Published private(set) var playingPage: URL?
 
     /// Finds the waveform address of a track page (from data already loaded, else by asking the site).
     var waveformFor: ((URL) async -> URL?)?
@@ -83,6 +88,7 @@ final class Ambience: ObservableObject {
         }
         if s.trackURL != trackURL {
             trackURL = s.trackURL
+            playingPage = s.trackURL
             bars = []
             guard let page = s.trackURL else { return }
             Task {
@@ -181,7 +187,8 @@ struct PulseGlow: ViewModifier {
     var radius: CGFloat = 22
 
     func body(content: Content) -> some View {
-        content.background(GlowHalo(color: NSColor(color), radius: radius, clock: pulse).padding(-radius))
+        if SQDesign.look == .ribs || SQDesign.plain { content }        // a light table and a flat colour have no neon: nothing glows around the buttons
+        else { content.background(GlowHalo(color: NSColor(color), radius: radius, clock: pulse).padding(-radius)) }
     }
 }
 

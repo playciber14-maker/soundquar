@@ -1,0 +1,38 @@
+/* SoundQuar "На рёбрах" for soundcloud.com: a light table with covers printed as negatives on blue film.
+   Same method as Y2K: the page content (#app) or, when logged in, the frame SoundCloud draws its pages in is
+   inverted with a filter, so colours inside are written as their opposites: #120a09 shows as #edf5f6 (lamp),
+   #efdfd1 as #10202e (ink), #30d5e1 as #cf2a1e (red pencil), #392f2b as #c6d0d4 (rail).
+   Pictures: a grey, slightly brown picture turned inside out is a blue negative; under the pointer it is inverted
+   back and shows its own colours. The part after @frames goes inside SoundCloud's frames. */
+
+:root { color-scheme: light; }
+html, body, body.theme-dark { background-color: #edf5f6 !important; }
+html:not(.sq-v2) #app, iframe[class*="webiIframeV2"] { filter: invert(1) !important; }
+#app { background-color: #120a09 !important; }
+body.theme-dark #content, body.theme-dark .l-container, body.theme-dark .l-content { background: transparent !important; }
+#app img, #app video, #app picture, #app canvas, #app .image__full, #app [style*="background-image"] { filter: grayscale(1) sepia(.6) contrast(.92) !important; }
+#app img:hover, #app .image__full:hover, #app .sc-artwork:hover [style*="background-image"], #app [style*="background-image"]:hover, #app video { filter: invert(1) !important; }
+#app picture img, #app [style*="background-image"] img { filter: none !important; }
+#app a:not([class*="Button"]):not([class*="button"]) { color: #efdfd1 !important; }
+#app a:not([class*="Button"]):not([class*="button"]):hover { color: #30d5e1 !important; }
+#app .playableTile__artwork, #app .playableTile__image, #app .sc-artwork, #app .image { border-radius: 4px !important; overflow: hidden; }
+body { font-family: "Fira Sans Condensed", "PT Sans Narrow", "Arial Narrow", sans-serif !important; }
+
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-thumb { background: #94a5ac; border: 3px solid #edf5f6; border-radius: 3px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #edf5f6; }
+
+/*@frames*/
+/* inside the logged-in frame, which the page inverts as a whole */
+html, body { background-color: #120a09 !important; }
+body { font-family: "Fira Sans Condensed", "PT Sans Narrow", "Arial Narrow", sans-serif !important; }
+img, video, picture, canvas, .image__full, [style*="background-image"] { filter: grayscale(1) sepia(.6) contrast(.92) !important; }
+img:hover, .image__full:hover, [style*="background-image"]:hover, video { filter: invert(1) !important; }
+picture img, [style*="background-image"] img { filter: none !important; }
+a:not([class*="Button"]):not([class*="button"]) { color: #efdfd1 !important; }
+a:not([class*="Button"]):not([class*="button"]):hover { color: #30d5e1 !important; }
+.MuiChip-root { background-color: #efdfd1 !important; border-radius: 3px !important; }
+.MuiChip-root, .MuiChip-root .MuiChip-label, .MuiChip-root .MuiTypography-root { color: #000 !important; }
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-thumb { background: #6b5a53; border: 3px solid #120a09; border-radius: 3px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #120a09; }

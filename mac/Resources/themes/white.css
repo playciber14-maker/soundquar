@@ -1,0 +1,27 @@
+/* SoundQuar "Белая" for soundcloud.com: the dark site turned white. Same method as Y2K: the page content (#app) or, when
+   logged in, the frame SoundCloud draws its pages in is inverted with a filter; pictures inside are inverted back, so
+   their colours are exact. Inside the inverted parts colours are written as their opposites: #000 shows as #fff.
+   The part after @frames goes inside SoundCloud's frames. */
+
+:root { color-scheme: light; }
+html, body, body.theme-dark { background: #fff !important; }
+html:not(.sq-v2) #app, iframe[class*="webiIframeV2"] { filter: invert(1) !important; }
+#app { background-color: #000 !important; }
+body.theme-dark #content, body.theme-dark .l-container, body.theme-dark .l-content { background: transparent !important; }
+#app img, #app video, #app picture, #app canvas, #app .sc-artwork, #app .image__full, #app [style*="background-image"] { filter: invert(1) !important; }
+#app picture img, #app .sc-artwork .image__full, #app [style*="background-image"] img { filter: none !important; }
+.sc-button-cta, .sc-button-primary { background-color: #eee !important; border-color: #eee !important; color: #000 !important; }
+.sc-button-play, .playButton { background-color: #eee !important; border-color: #eee !important; }
+.sc-button-play svg path, .playButton svg path { fill: #000 !important; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #bdbdbd; border-radius: 10px; border: 2px solid #fff; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #fff; }
+
+/*@frames*/
+/* inside the logged-in frame, which the page inverts as a whole */
+html, body { background-color: #000 !important; }
+img, video, picture, canvas, .sc-artwork, .image__full, [style*="background-image"] { filter: invert(1) !important; }
+picture img, .sc-artwork .image__full, [style*="background-image"] img { filter: none !important; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #424242; border-radius: 10px; border: 2px solid #000; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #000; }

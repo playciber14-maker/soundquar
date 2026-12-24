@@ -7,6 +7,10 @@ import gothic from '../themes/gothic.css?raw';
 import creepycute from '../themes/creepycute.css?raw';
 import y2k from '../themes/y2k.css?raw';
 import glitchcore from '../themes/glitchcore.css?raw';
+import ribs from '../themes/ribs.css?raw';
+import black from '../themes/black.css?raw';
+import white from '../themes/white.css?raw';
+import gray from '../themes/gray.css?raw';
 import hideHeader from '../themes/hide-header.css?raw';
 import { PRESETS, type PresetId } from './design';
 import type { KeyValue } from './store';
@@ -16,7 +20,7 @@ export type SiteThemeId = (typeof SITE_THEMES)[number]['id'];
 export const DEFAULT_ACCENT = '#ff5500';
 export const MAX_CSS_BYTES = 200_000;
 
-const FILES: Record<string, string> = { violet, default: '', amoled, gothic, creepycute, y2k, glitchcore };
+const FILES: Record<string, string> = { violet, default: '', amoled, gothic, creepycute, y2k, glitchcore, ribs, black, white, gray };
 const FRAMES_MARK = '/*@frames*/';
 
 export interface SiteSettings { theme: SiteThemeId; useAccent: boolean; accent: string; hideHeader: boolean; customCSS: string }

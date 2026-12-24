@@ -1,9 +1,16 @@
-// The five looks of the app (Mac: Design/Theme.swift). A preset is a set of tokens: colours, fonts, corner,
+// The looks of the app (Mac: Design/Theme.swift). A preset is a set of tokens: colours, fonts, corner,
 // light or dark. They are written as CSS variables on <html>, so every page restyles at once.
 import type { KeyValue } from './store';
+import { RIBS_TOKENS } from '../ribs/film';
 
-export type PresetId = 'gothic' | 'cute' | 'y2k' | 'glitch' | 'classic';
-export const PRESET_IDS: PresetId[] = ['gothic', 'cute', 'y2k', 'glitch', 'classic'];
+export type PresetId = 'gothic' | 'cute' | 'y2k' | 'glitch' | 'ribs' | 'classic' | PlainId;
+/** The plain looks: one flat black, white or grey, the shapes of «Классика» without its colours, glow and moving background. */
+export type PlainId = 'black' | 'white' | 'gray';
+export const PLAIN_IDS: PlainId[] = ['black', 'white', 'gray'];
+export const PRESET_IDS: PresetId[] = ['gothic', 'cute', 'y2k', 'glitch', 'ribs', 'classic', ...PLAIN_IDS];
+export const isPlain = (p: PresetId): p is PlainId => (PLAIN_IDS as PresetId[]).includes(p);
+/** The look whose shapes and layout a preset is drawn with. */
+export const shapeOf = (p: PresetId): Exclude<PresetId, PlainId> => (isPlain(p) ? 'classic' : p);
 /** The look a new install starts with (an install that already chose one keeps its choice). */
 export const DEFAULT_PRESET: PresetId = 'gothic';
 
@@ -29,6 +36,13 @@ export interface Tokens {
   blurb: string;              // a line under the preset card in Settings
   siteBlurb: string;
 }
+
+/** One colour for the whole window, greys for the rest. */
+const flat = (title: string, light: boolean, c: { bg: number; surface: number; line: number; ink: number; ink2: number; ink3: number; accent: number; onAccent: number }, words: string): Tokens => ({
+  title, light, sidebarTop: c.bg, sidebarBottom: c.bg, contentTop: c.bg, contentBottom: c.bg, surface: c.surface, divider: c.line,
+  textPrimary: c.ink, textSecondary: c.ink2, textMuted: c.ink3, accent: c.accent, accent2: c.accent, onAccent: c.onAccent, ornament: c.line,
+  corner: 12, fonts: { ...none }, siteCSS: '', blurb: `${words}, без узоров и свечения`, siteBlurb: '',
+});
 
 const none = { title: null, display: null, body: null, label: null, bodyScale: 1, displayScale: 1 } as const;
 
@@ -67,7 +81,15 @@ export const PRESETS: Record<PresetId, Tokens> = {
     corner: 4, fonts: { title: 'Impact', display: 'Impact', body: 'Verdana', label: 'Andale Mono', bodyScale: 0.94, displayScale: 1.05 },
     siteCSS: 'glitchcore', blurb: 'кислотный неон, глитч, биоопасность', siteBlurb: 'тёмные, кислотно-зелёные и фиолетовые',
   },
+  ribs: RIBS_TOKENS,
+  black: { ...flat('Чёрная', false, { bg: 0x000000, surface: 0x121212, line: 0x2b2b2b, ink: 0xf5f5f5, ink2: 0xbdbdbd, ink3: 0x8c8c8c, accent: 0xffffff, onAccent: 0x000000 }, 'сплошной чёрный'), siteCSS: 'black', siteBlurb: 'чёрные, обложки в своих цветах' },
+  white: { ...flat('Белая', true, { bg: 0xffffff, surface: 0xf4f4f4, line: 0xd6d6d6, ink: 0x111111, ink2: 0x484848, ink3: 0x707070, accent: 0x111111, onAccent: 0xffffff }, 'сплошной белый'), siteCSS: 'white', siteBlurb: 'белые, обложки в своих цветах' },
+  gray: { ...flat('Серая', false, { bg: 0x3a3a3a, surface: 0x474747, line: 0x5f5f5f, ink: 0xf7f7f7, ink2: 0xd6d6d6, ink3: 0xb0b0b0, accent: 0xffffff, onAccent: 0x1c1c1c }, 'сплошной серый'), siteCSS: 'gray', siteBlurb: 'серые, обложки в своих цветах' },
 };
+
+/** The colour of the i-th bar of a chart in a plain look: five clearly different steps from the text colour to the panel. */
+export const PLAIN_STEPS = [92, 70, 52, 37, 24];
+export const plainStep = (i: number) => `color-mix(in srgb, var(--color-ink) ${PLAIN_STEPS[i % PLAIN_STEPS.length]}%, var(--color-surface))`;
 
 // ---- fonts -----------------------------------------------------------------------------------------
 // Windows has no Hoefler Text, Menlo or Andale Mono: the closest installed faces follow the Mac name.
@@ -81,6 +103,8 @@ const FALLBACK: Record<string, string> = {
   Tahoma: "Tahoma, 'Segoe UI', sans-serif",
   Impact: "Impact, 'Arial Narrow Bold', sans-serif",
   Verdana: "Verdana, 'Segoe UI', sans-serif",
+  'Marck Script': "'Marck Script', 'Segoe Print', cursive",
+  'Fira Sans Condensed': "'Fira Sans Condensed', 'Arial Narrow', 'Segoe UI', sans-serif",
 };
 const SYSTEM = '"Segoe UI Variable", "Segoe UI", system-ui, sans-serif';
 export const fontStack = (name: string | null, fallback = SYSTEM) => (name ? FALLBACK[name] ?? `'${name}', ${fallback}` : fallback);
@@ -145,7 +169,8 @@ const EN_GREETING: Record<string, string> = { ночи: 'Good night', утро: 
 export const englishGreeting = (g: string) => EN_GREETING[greetingWord(g)] ?? 'Good evening';
 
 /** What the heading of a page says in a preset. `hello` is "Доброй ночи, Имя" (Library) and the greeting parts (Home). */
-export function pageHead(page: HeadPage, p: PresetId, ctx: { greeting?: string; name?: string } = {}): Head {
+export function pageHead(page: HeadPage, preset: PresetId, ctx: { greeting?: string; name?: string } = {}): Head {
+  const p = shapeOf(preset);
   const g = ctx.greeting ?? 'Добрый вечер', name = ctx.name ?? '';
   const hello = name ? `${g}, ${name}` : g;
   const word = greetingWord(g), first = g.split(' ')[0];
@@ -159,6 +184,7 @@ export function pageHead(page: HeadPage, p: PresetId, ctx: { greeting?: string; 
       return p === 'gothic' ? { kicker: '+ PLAY LOG · ЖУРНАЛ ПРОСЛУШИВАНИЙ', title: 'History' }
         : p === 'cute' ? { kicker: 'что ты слушал(а) x_x', title: 'история' }
         : p === 'classic' ? { kicker: 'ЖУРНАЛ', title: 'История' }
+        : p === 'ribs' ? { kicker: '', title: 'История болезни' }
         : { kicker: 'Журнал', title: 'История' };
     case 'settings':
       return p === 'gothic' ? { kicker: '+ SETUP · ПРИЛОЖЕНИЕ', title: 'Settings' }
@@ -169,6 +195,7 @@ export function pageHead(page: HeadPage, p: PresetId, ctx: { greeting?: string; 
       return p === 'gothic' ? { kicker: hello.toUpperCase(), title: 'Library' }
         : p === 'cute' ? { kicker: hello.toLowerCase() + ' ^_^', title: 'библиотека' }
         : p === 'classic' ? { kicker: 'БИБЛИОТЕКА', title: hello }
+        : p === 'ribs' ? { kicker: hello, title: 'Библиотека' }
         : { kicker: 'Библиотека', title: hello };
     case 'home':
       return p === 'gothic' ? { kicker: 'THE CURRENT · ЛИЧНАЯ РЕКА · 24/7', title: `${englishGreeting(g)}, `, lead: name }

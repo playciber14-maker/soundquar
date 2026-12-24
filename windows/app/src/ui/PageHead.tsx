@@ -9,6 +9,7 @@ export function Kicker({ preset, text }: { preset: PresetId; text: string }) {
   if (preset === 'cute') return <div className="font-label text-[13px] text-accent-2">{text}</div>;
   if (preset === 'y2k') return <div className="font-label text-[11.5px] font-bold tracking-[0.2em] text-ornament uppercase">✦ {text} ✦</div>;
   if (preset === 'glitch') return <div className="font-label text-[11.5px] font-bold tracking-[0.15em] text-accent uppercase">&gt;&gt; {text}_</div>;
+  if (preset === 'ribs') return text ? <div className="text-sm text-ink-3">{text}</div> : null;
   return <div className="text-xs font-semibold tracking-[0.16em] text-ink-2">{text}</div>;
 }
 
@@ -31,6 +32,7 @@ export function PageTitle({ text, lead, size = 42 }: { text: string; lead?: stri
   }
   const style = preset === 'gothic' ? { fontFamily: 'var(--font-title)', fontSize: size * 1.25, fontWeight: 400 }
     : preset === 'cute' ? { fontFamily: 'var(--font-title)', fontSize: size * 0.95, fontWeight: 600 }
+    : preset === 'ribs' ? { fontFamily: 'var(--font-title)', fontSize: size * 1.3, fontWeight: 400 }
     : { fontFamily: 'var(--font-display)', fontSize: size, fontWeight: 700 };
   return (
     <h1 className="truncate leading-tight tracking-tight" style={style}>

@@ -3688,6 +3688,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
+name = "site-access"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+ "webpki-roots",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3733,13 +3741,14 @@ dependencies = [
 
 [[package]]
 name = "soundquar-win"
-version = "0.9.0"
+version = "0.12.0"
 dependencies = [
  "minisign-verify",
  "native-engine",
  "semver",
  "serde",
  "serde_json",
+ "site-access",
  "souvlaki",
  "tauri",
  "tauri-build",

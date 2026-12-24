@@ -3,6 +3,7 @@ import { Cover } from './art';
 import { useDesign } from './design';
 import { AsciiCorners, OrbitRing, Sparkle, Sprite } from './ornaments';
 import { pixelPolygon } from '../lib/shapes';
+import { FilmClip } from '../ribs/ornaments';
 
 /** The person's picture, framed in the look of the current preset (Mac: PresetAvatar). */
 export function Avatar({ url, name, size = 96 }: { url: string | null; name: string; size?: number }) {
@@ -27,6 +28,9 @@ export function Avatar({ url, name, size = 96 }: { url: string | null; name: str
       <div className="relative size-full rounded-full" style={{ border: '3px solid var(--color-ornament)', boxShadow: '0 0 0 4px #fff, 0 0 0 7px var(--color-ornament)', overflow: 'hidden' }}><Cover url={pic} title={name} round className="size-full" /></div>
       <Sparkle w={18} h={22} fill="var(--color-accent-2)" style={{ position: 'absolute', right: -6, top: -8 }} />
     </div>
+  );
+  if (preset === 'ribs') return (
+    <div className={`relative ${base}`} style={{ width: size, height: size }}><Cover url={pic} title={name} className="size-full" /><FilmClip style={{ top: -8, left: size / 2 - 13 }} /></div>
   );
   if (preset === 'glitch') return (
     <div className={base} style={{ width: size, height: size, border: '1.5px solid var(--color-accent)', borderRadius: 4, overflow: 'hidden', boxShadow: '0 0 12px color-mix(in srgb, var(--color-accent-2) 80%, transparent)' }}>

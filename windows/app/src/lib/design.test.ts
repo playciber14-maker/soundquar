@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
-  DEFAULT_PRESET, PRESETS, PRESET_IDS, contrast, cssVars, englishGreeting, fontStack, loadEffects, loadPreset, pageHead, saveEffects, savePreset,
+  DEFAULT_PRESET, PLAIN_IDS, PRESETS, PRESET_IDS, contrast, cssVars, englishGreeting, fontStack, isPlain, loadEffects, loadPreset, pageHead, saveEffects, savePreset, shapeOf,
   type PresetId,
 } from './design';
 import type { KeyValue } from './store';
@@ -16,7 +16,7 @@ describe('presets', () => {
       expect(contrast(t.textSecondary, bg)).toBeGreaterThanOrEqual(4.5);
     }
     expect(contrast(t.textMuted, t.contentTop)).toBeGreaterThanOrEqual(3);
-    if (id === 'gothic' || id === 'y2k' || id === 'glitch') expect(contrast(t.onAccent, t.accent)).toBeGreaterThanOrEqual(4.5);   // as on the Mac
+    if (id === 'gothic' || id === 'y2k' || id === 'glitch' || id === 'ribs') expect(contrast(t.onAccent, t.accent)).toBeGreaterThanOrEqual(4.5);   // as on the Mac
   });
   test('gothic is only black, white and greys', () => {
     const g = PRESETS.gothic;
@@ -25,8 +25,26 @@ describe('presets', () => {
       expect((c >> 8) & 255).toBe(c & 255);
     }
   });
-  test('light and dark: cute and y2k are light, the rest dark', () => {
-    expect(PRESET_IDS.filter((p) => PRESETS[p].light).sort()).toEqual(['cute', 'y2k']);
+  test('light and dark: cute, y2k, ribs and white are light, the rest dark', () => {
+    expect(PRESET_IDS.filter((p) => PRESETS[p].light).sort()).toEqual(['cute', 'ribs', 'white', 'y2k']);
+  });
+  test('the plain looks: one flat colour for the whole window, greys only, readable marks on the accent', () => {
+    expect(PLAIN_IDS).toEqual(['black', 'white', 'gray']);
+    expect(PRESETS.black.contentTop).toBe(0x000000);
+    expect(PRESETS.white.contentTop).toBe(0xffffff);
+    for (const id of PLAIN_IDS) {
+      const t = PRESETS[id];
+      expect(new Set([t.sidebarTop, t.sidebarBottom, t.contentTop, t.contentBottom]).size).toBe(1);
+      for (const c of [t.contentTop, t.surface, t.divider, t.textPrimary, t.textSecondary, t.textMuted, t.accent, t.accent2, t.onAccent, t.ornament]) {
+        expect((c >> 16) & 255).toBe((c >> 8) & 255);
+        expect((c >> 8) & 255).toBe(c & 255);
+      }
+      for (const bg of [t.contentTop, t.surface]) expect(contrast(t.textMuted, bg)).toBeGreaterThanOrEqual(4);
+      expect(contrast(t.onAccent, t.accent)).toBeGreaterThanOrEqual(7);
+      expect(isPlain(id) && shapeOf(id)).toBe('classic');
+      expect(pageHead('history', id)).toEqual(pageHead('history', 'classic'));
+    }
+    expect(PRESET_IDS.filter((p) => !isPlain(p)).every((p) => shapeOf(p) === p)).toBe(true);
   });
   test('every preset has all its values and fonts', () => {
     for (const id of PRESET_IDS) {

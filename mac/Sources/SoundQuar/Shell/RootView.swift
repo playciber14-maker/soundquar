@@ -42,6 +42,8 @@ struct RootView: View {
                 .environmentObject(pulse)
                 .environment(\.pulseClock, pulse)
                 .environment(\.playingArtwork, ambience.playingArtwork)
+                .environment(\.playingPage, ambience.playingPage)
+                .environment(\.trackQueue, player.trackActions)
                 .preferredColorScheme(SQDesign.tokens.light ? .light : .dark))
                 // No zIndex, allowsHitTesting or accessibilityHidden by visibility here: changing them made SwiftUI
                 // take every page's AppKit view out and put it back on each switch, and the key-view loop of the
@@ -116,12 +118,22 @@ struct RootView: View {
                 .overlay(alignment: .bottom) {
                     if presence.hasTrack {
                         PlayerBarSlot(mini: mini, player: player, nav: nav, accent: theme.effectiveAccent)
-                            .frame(maxWidth: 1040)
-                            .padding(.horizontal, 22).padding(.bottom, 16)
+                            .frame(maxWidth: SQDesign.look == .ribs ? .infinity : 1040)
+                            .padding(.horizontal, SQDesign.look == .ribs ? 0 : 22).padding(.bottom, SQDesign.look == .ribs ? 0 : 16)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
                 .animation(.spring(response: 0.4, dampingFraction: 0.85), value: presence.hasTrack)
+                // the queue screen: on the right, over the page, above the player bar
+                .overlay(alignment: .bottomTrailing) {
+                    if presence.queueOpen && presence.hasTrack {
+                        QueuePanel(queue: player.queue, player: player, accent: theme.effectiveAccent)
+                            .padding(.top, SQDesign.look == .ribs ? 0 : 12).padding(.trailing, SQDesign.look == .ribs ? 30 : 22)
+                            .padding(.bottom, SQDesign.look == .ribs ? PlayerBar.height + 14 : PlayerBar.height + 16 + 10)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .animation(.spring(response: 0.35, dampingFraction: 0.88), value: presence.queueOpen)
                 .overlay(alignment: .bottom) {
                     if let notice = presence.notice {
                         Text(notice)
@@ -129,7 +141,7 @@ struct RootView: View {
                             .padding(.horizontal, 16).frame(height: 36)
                             .background(Capsule().fill(Palette.surface.opacity(0.95)))
                             .overlay(Capsule().stroke(Palette.ink.opacity(0.12), lineWidth: 1))
-                            .shadow(color: .black.opacity(0.4), radius: 12, y: 4)
+                            .shadow(color: Palette.shade(0.4), radius: 12, y: 4)
                             .padding(.bottom, presence.hasTrack ? PlayerBar.height + 22 : 24)
                             .transition(.opacity)
                     }

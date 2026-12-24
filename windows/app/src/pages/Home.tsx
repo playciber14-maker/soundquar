@@ -13,11 +13,12 @@ import { pageHead } from '../lib/design';
 import { refFromCatalog, type PlaylistRef } from '../lib/playlist';
 import { Cover } from '../ui/art';
 import { Avatar } from '../ui/Avatar';
-import { Panel, Section, Strip, TrackCard, TrackRow } from '../ui/common';
+import { Panel, Section, Strip, TrackCard, TrackRow, MenuButton } from '../ui/common';
 import { usePosition } from '../ui/usePosition';
 import { useWaveform } from '../ui/useWaveform';
 import { WaveBars } from '../ui/WaveBars';
 import * as I from '../ui/icons';
+import { RibsTable } from '../ribs/Table';
 
 type PlayerView = ReturnType<PlayerStore['getView']>;
 
@@ -48,8 +49,12 @@ export function HomePage({ home, library, catalog, player, view, waveformFor, on
   const swim = () => { if (h.mix?.permalinkUrl) player.playCollection(h.mix.permalinkUrl, h.mixTracks); else if (hero) play(hero); };
   const favorites = (s?.topArtists ?? []).filter((a) => h.favoriteFresh[String(a.id)]);
 
-  return (
-    <div className="mx-auto flex max-w-5xl flex-col gap-8 px-8 py-6">
+  const ribs = preset === 'ribs';
+  return (<>
+    {ribs && <RibsTable player={player} view={view} waveformFor={waveformFor} mixTracks={h.mixTracks} hasMix={!!h.mix} loading={h.loading}
+      onSwim={swim} onMixTrack={play} onOpenMix={h.mix ? () => onOpenPlaylist(refFromCatalog(h.mix!)) : undefined} onRefresh={onRefresh} />}
+    <div className={`mx-auto flex flex-col gap-8 px-8 ${ribs ? 'max-w-[1180px] pt-3.5 pb-6' : 'max-w-5xl py-6'}`}>
+      {!ribs && <>
       <header className="flex items-center gap-6">
         <div className="min-w-0 flex-1">
           <PageHeading head={pageHead('home', preset, { greeting: greeting(new Date().getHours()), name: s?.profile.username ?? '' })} size={40} />
@@ -70,6 +75,7 @@ export function HomePage({ home, library, catalog, player, view, waveformFor, on
           {!h.loading && <button type="button" onClick={onRefresh} className="sq-btn sq-btn-ghost mt-4 px-4 py-2 text-sm">Обновить</button>}
         </Panel>
       )}
+      </>}
 
       {cont.length > 0 && (
         <Section title="Продолжить">
@@ -94,11 +100,11 @@ export function HomePage({ home, library, catalog, player, view, waveformFor, on
             {favorites.map((a) => {
               const t = h.favoriteFresh[String(a.id)];
               return (
-                <button key={a.id} type="button" onClick={() => play(t)} className="group w-36 shrink-0 text-center" title={`${a.name}: ${t.title}`}>
+                <MenuButton key={a.id} track={t} onClick={() => play(t)} className="group w-36 shrink-0 text-center" title={`${a.name}: ${t.title}`}>
                   <Cover url={a.avatarUrl} title={a.name} size="t200x200" round className="mx-auto w-28 transition-transform group-hover:scale-[1.04]" />
                   <div className="mt-2 truncate text-sm font-semibold">{a.name}</div>
                   <div className="truncate text-xs text-ink-2">{t.title}</div>
-                </button>
+                </MenuButton>
               );
             })}
           </Strip>
@@ -148,9 +154,9 @@ export function HomePage({ home, library, catalog, player, view, waveformFor, on
         </Section>
       )}
 
-      <p className="pb-2 text-center text-sm text-ink-3">∞ течение продолжается</p>
+      <p className="pb-2 text-center text-sm text-ink-3">{ribs ? 'Течение продолжается, очередь доливается сама' : '∞ течение продолжается'}</p>
     </div>
-  );
+  </>);
 }
 
 function Flow({ hero, mixTitle, player, view, waveformFor, loading, onSwim, onRefresh, playing, onOpenMix }: {

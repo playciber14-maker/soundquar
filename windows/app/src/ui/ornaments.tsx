@@ -1,3 +1,4 @@
+import { RibRecord } from '../ribs/ornaments';
 import { useId, type CSSProperties } from 'react';
 import { PRESETS } from '../lib/design';
 import { biohazard, butterfly, fleuryCross, hood, ironCross, sigil, sparkle, spikySkull, spriteRuns, tribalCorner, type SpriteId } from '../lib/shapes';
@@ -105,5 +106,6 @@ export function BrandMark({ preset, size = 32 }: { preset: keyof typeof PRESETS;
   if (preset === 'cute') return <div style={box}><div style={{ position: 'relative', marginTop: size * 0.12 }}><Sprite id="bunny" pixel={size / 14} /><Sprite id="bow" pixel={size / 22} style={{ position: 'absolute', top: -size * 0.02, left: size * 0.12 }} /></div></div>;
   if (preset === 'y2k') return <div style={box}><ChromeBlob w={size * 0.96} h={size * 0.62} tilt={-10} /><Sparkle w={size * 0.36} h={size * 0.46} fill="#fff" style={{ position: 'absolute', right: size * 0.04, top: size * 0.06, filter: 'drop-shadow(0 0 2px #1f4fd8)' }} /></div>;
   if (preset === 'glitch') return <div style={{ ...box, filter: 'drop-shadow(0 0 6px rgba(176,38,255,.8))' }}><HoodEyes size={size} /></div>;
+  if (preset === 'ribs') return <div style={box}><RibRecord size={size} /></div>;
   return null;
 }

@@ -143,3 +143,21 @@ export async function updateInstall(): Promise<void> {
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('update_install');
 }
+
+// ---- access to SoundCloud (src-tauri/src/access.rs, lib/access.ts) ----------------------------------
+export async function accessStatus(): Promise<unknown> {
+  if (!inTauri()) return null;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke('access_status');
+}
+export async function accessMode(mode: string): Promise<unknown> {
+  if (!inTauri()) return null;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke('access_mode', { mode });
+}
+/** Starts the app anew. */
+export async function accessRestart(): Promise<void> {
+  if (!inTauri()) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('access_restart');
+}

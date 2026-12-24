@@ -1,0 +1,19 @@
+/* SoundQuar "Чёрная" for soundcloud.com: SoundCloud's own dark theme on pure black, the orange turned white.
+   Pictures keep their colours. The part after @frames goes inside SoundCloud's own frames. */
+
+:root { color-scheme: dark; }
+html, body, body.theme-dark { background: #000 !important; }
+body.theme-dark #content, body.theme-dark .l-container, body.theme-dark .l-content { background: transparent !important; }
+.theme-dark .queue, .theme-dark .frontMobileTeaser, .theme-dark .onSoundCloudTeaser { background-color: #000 !important; }
+.sc-button-cta, .sc-button-primary { background-color: #fff !important; border-color: #fff !important; color: #000 !important; }
+.sc-button-play, .playButton { background-color: #fff !important; border-color: #fff !important; }
+.sc-button-play svg path, .playButton svg path { fill: #000 !important; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #3a3a3a; border-radius: 10px; border: 2px solid #000; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #000; }
+
+/*@frames*/
+html, body { background-color: #000 !important; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #3a3a3a; border-radius: 10px; border: 2px solid #000; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: #000; }

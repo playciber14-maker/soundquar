@@ -30,8 +30,8 @@ struct SidebarView: View {
             ZStack(alignment: .leading) {
                 Rectangle().fill(Palette.divider).frame(width: Self.railWidth - 24 - 28, height: 1).padding(.horizontal, 14)
                     .opacity(expanded ? 0 : 1)
-                Text("БЫСТРЫЙ ДОСТУП")
-                    .font(.sqLabel(11)).tracking(1.6)
+                Text(SQDesign.look == .ribs ? "Быстрый доступ" : "БЫСТРЫЙ ДОСТУП")
+                    .font(.sqLabel(SQDesign.look == .ribs ? 14 : 11)).tracking(SQDesign.look == .ribs ? 0 : 1.6)
                     .foregroundStyle(Palette.textMuted)
                     .fixedSize()
                     .padding(.leading, 14)
@@ -59,7 +59,7 @@ struct SidebarView: View {
         .background(alignment: .leading) {
             LinearGradient(colors: [Palette.sidebarTop, Palette.sidebarBottom], startPoint: .top, endPoint: .bottom)
                 .scaleEffect(x: shown, anchor: .leading)
-                .shadow(color: .black.opacity(expanded ? 0.55 : 0), radius: 24, x: 8)
+                .shadow(color: !expanded ? .clear : SQDesign.look == .ribs ? .black.opacity(0.25) : Palette.shade(0.55), radius: 24, x: 8)
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .leading) {
@@ -79,10 +79,11 @@ struct SidebarView: View {
     private var shown: CGFloat { expanded ? 1 : Self.railWidth / Self.openWidth }
 
     private var edge: Color {
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .gothic: return Color(white: 0.22)
         case .y2k: return Palette.ornament
         case .glitch: return Palette.defaultAccent.opacity(0.45)
+        case .ribs: return Palette.divider
         default: return Palette.ink.opacity(0.05)
         }
     }
@@ -92,8 +93,8 @@ struct SidebarView: View {
             BrandMark(size: 34, accent: accent)
             Group {
                 Text("SoundQuar")
-                    .font(SQDesign.preset == .gothic ? .sqTitle(19) : .sqDisplay(16, .semibold))
-                    .italic(SQDesign.preset == .y2k)
+                    .font(SQDesign.look == .gothic ? .sqTitle(19) : .sqDisplay(16, .semibold))
+                    .italic(SQDesign.look == .y2k)
                     .foregroundStyle(Palette.textPrimary)
                     .fixedSize()
                     .opacity(expanded ? 1 : 0)
@@ -141,13 +142,13 @@ struct SidebarRow: View {
                 Group {
                     Text(title).font(.sq(14, .medium)).fixedSize()
                     Spacer(minLength: 0)
-                    if active && SQDesign.preset == .gothic {
+                    if active && SQDesign.look == .gothic {
                         Text("†").font(.custom("Menlo", size: 13))
                     }
-                    if active && SQDesign.preset == .y2k {
+                    if active && SQDesign.look == .y2k {
                         Sparkle().fill(Color.white).frame(width: 11, height: 14)
                     }
-                    if active && SQDesign.preset == .glitch {
+                    if active && SQDesign.look == .glitch {
                         Text("<<").font(.sqLabel(12, .bold))
                     }
                 }
@@ -167,7 +168,7 @@ struct SidebarRow: View {
             }
             .overlay(alignment: .leading) {
                 // the open page gets a little ghost on the rail (creepy cute)
-                if active && SQDesign.preset == .cute {
+                if active && SQDesign.look == .cute {
                     PixelSprite(sprite: .heart, pixel: 1.6).offset(x: -11)
                 }
             }

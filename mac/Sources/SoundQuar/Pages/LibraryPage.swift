@@ -21,6 +21,10 @@ struct LibraryPage: View {
     private let grid = [GridItem(.adaptive(minimum: 170, maximum: 210), spacing: 20, alignment: .top)]
 
     var body: some View {
+        if SQDesign.look == .ribs { RibsLibrary(model: model, nav: nav, player: player, tab: tab, bottomInset: bottomInset).onAppear { model.loadIfNeeded() } } else { plain }
+    }
+
+    private var plain: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 header
@@ -54,7 +58,8 @@ struct LibraryPage: View {
 
     // MARK: Header
 
-    private var greeting: String {
+    private var greeting: String { Self.greeting() }
+    static func greeting() -> String {
         switch Calendar.current.component(.hour, from: Date()) {
         case 5..<12: return "Доброе утро"
         case 12..<18: return "Добрый день"
@@ -69,7 +74,7 @@ struct LibraryPage: View {
                 PresetAvatar(url: Artwork.sized(model.profile?.avatarURL, "t200x200"), size: 96)
                 VStack(alignment: .leading, spacing: 8) {
                     let hello = model.profile.map { "\(greeting), \($0.username)" } ?? greeting
-                    switch SQDesign.preset {
+                    switch SQDesign.look {
                     case .gothic:
                         Text(hello.uppercased()).font(.custom("Menlo", size: 11)).tracking(2).foregroundStyle(Palette.textMuted)
                         Text("Library").font(.sqTitle(42)).foregroundStyle(Palette.textPrimary)
@@ -78,6 +83,8 @@ struct LibraryPage: View {
                         Text("библиотека").font(.sqTitle(40)).foregroundStyle(Palette.textPrimary)
                     case .y2k, .glitch:
                         PresetKicker("Библиотека")
+                        PageTitle(text: hello, size: 34)
+                    case .ribs:
                         PageTitle(text: hello, size: 34)
                     case .classic:
                         Text("БИБЛИОТЕКА").font(.sq(12, .semibold)).tracking(2).foregroundStyle(Palette.textSecondary)
@@ -101,7 +108,7 @@ struct LibraryPage: View {
             fingerprintBar
         }
         .padding(28)
-        .presetPanel(radius: 32, opacity: SQDesign.preset == .classic ? 0.5 : 0.9)
+        .presetPanel(radius: 32, opacity: SQDesign.look == .classic ? 0.5 : 0.9)
     }
 
     @ViewBuilder private var statusPill: some View {
@@ -127,17 +134,17 @@ struct LibraryPage: View {
 
     @ViewBuilder private var fingerprintBar: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(SQDesign.preset == .gothic ? "+ SOUND FINGERPRINT · ТВОЙ ЗВУКОВОЙ ОТПЕЧАТОК"
-                 : (SQDesign.preset == .cute ? "твой звуковой отпечаток" : "ТВОЙ ЗВУКОВОЙ ОТПЕЧАТОК"))
-                .font(SQDesign.preset == .gothic ? .custom("Menlo", size: 11).weight(.bold) : .sqLabel(12, .semibold))
-                .tracking(SQDesign.preset == .cute ? 0 : 2)
+            Text(SQDesign.look == .gothic ? "+ SOUND FINGERPRINT · ТВОЙ ЗВУКОВОЙ ОТПЕЧАТОК"
+                 : (SQDesign.look == .cute ? "твой звуковой отпечаток" : SQDesign.look == .ribs ? "Твой звуковой отпечаток" : "ТВОЙ ЗВУКОВОЙ ОТПЕЧАТОК"))
+                .font(SQDesign.look == .gothic ? .custom("Menlo", size: 11).weight(.bold) : .sqLabel(SQDesign.look == .ribs ? 16 : 12, .semibold))
+                .tracking(SQDesign.look == .cute || SQDesign.look == .ribs ? 0 : 2)
                 .foregroundStyle(Palette.textSecondary)
             if let fp = model.fingerprint, !fp.shares.isEmpty {
                 let colors = fp.shares.enumerated().map { i, s in
-                    s.isOther ? Palette.textMuted.opacity(0.5) : Palette.tone(Self.barColors[i % Self.barColors.count])
+                    s.isOther ? Palette.textMuted.opacity(0.5) : Palette.bar(i, Self.barColors)
                 }
                 GeometryReader { g in
-                    HStack(spacing: SQDesign.preset == .classic ? 3 : 2) {
+                    HStack(spacing: SQDesign.look == .classic ? 3 : 2) {
                         ForEach(Array(fp.shares.enumerated()), id: \.element.id) { i, s in
                             segment(colors[i]).frame(width: max(6, (g.size.width - CGFloat(fp.shares.count) * 3) * CGFloat(s.percent) / 100))
                         }
@@ -149,7 +156,7 @@ struct LibraryPage: View {
                         HStack(spacing: 7) {
                             segment(colors[i]).frame(width: 12, height: 12)
                             Text(s.name).font(.sq(13, .medium)).foregroundStyle(Palette.textSecondary).lineLimit(1)
-                            Text("\(s.percent)%").font(.custom("Menlo", size: 12)).foregroundStyle(Palette.textPrimary)
+                            Text("\(s.percent)%").font(.sqMono(12)).foregroundStyle(Palette.textPrimary)
                         }
                     }
                 }
@@ -163,12 +170,13 @@ struct LibraryPage: View {
     }
 
     @ViewBuilder private func segment(_ c: Color) -> some View {
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .gothic: Rectangle().fill(c).overlay(Rectangle().stroke(Color.black, lineWidth: 1))
         case .cute: Rectangle().fill(c).overlay(Rectangle().stroke(Palette.ornament, lineWidth: 2))
         case .y2k: Capsule().fill(c).overlay(Capsule().stroke(Palette.ornament, lineWidth: 1.5))
                 .overlay(GlossShine().clipShape(Capsule()))
         case .glitch: Rectangle().fill(c).overlay(Rectangle().stroke(Color.black, lineWidth: 1))
+        case .ribs: Rectangle().fill(c)
         case .classic: RoundedRectangle(cornerRadius: 6, style: .continuous).fill(c)
         }
     }
@@ -276,7 +284,7 @@ struct LibraryPage: View {
                         }
                     }
                     .padding(10)
-                    .presetPanel(radius: 22, opacity: SQDesign.preset == .classic ? 0.4 : 0.85)
+                    .presetPanel(radius: 22, opacity: SQDesign.look == .classic ? 0.4 : 0.85)
                     .frame(maxWidth: .infinity)
                 }
             }
@@ -293,7 +301,7 @@ struct LibraryPage: View {
         return HStack(spacing: 22) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(isMonth ? "Твой месяц в музыке" : "Недавно в музыке")
-                    .font(SQDesign.preset == .cute ? .sqTitle(20) : .sqDisplay(20, .bold)).foregroundStyle(Palette.textPrimary)
+                    .font(SQDesign.look == .cute ? .sqTitle(20) : .sqDisplay(20, .bold)).foregroundStyle(Palette.textPrimary)
                 Text(m.plays == 0
                      ? "В истории нет прослушиваний за последние 30 дней."
                      : "\(m.plays) прослушиваний\(period) · около \(m.minutes) мин" + (m.topArtist.map { " · чаще всего: \($0)" } ?? ""))
@@ -304,12 +312,12 @@ struct LibraryPage: View {
                 ForEach(0..<days.count, id: \.self) { i in
                     Rectangle().fill(days[i] > 0 ? accent : Palette.ink.opacity(0.10))
                         .frame(width: 6, height: max(4, 44 * CGFloat(days[i]) / maxDay))
-                        .clipShape(RoundedRectangle(cornerRadius: SQDesign.preset == .classic ? 3 : 0))
+                        .clipShape(RoundedRectangle(cornerRadius: SQDesign.look == .classic ? 3 : 0))
                 }
             }
             .frame(height: 46, alignment: .bottom)
         }
         .padding(22)
-        .presetPanel(radius: 26, opacity: SQDesign.preset == .classic ? 0.4 : 0.85)
+        .presetPanel(radius: 26, opacity: SQDesign.look == .classic ? 0.4 : 0.85)
     }
 }

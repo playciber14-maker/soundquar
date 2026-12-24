@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${SQ_VERSION:-0.9.0}"
+VERSION="${SQ_VERSION:-0.12.0}"
 BUNDLE_ID="${SQ_BUNDLE_ID:-com.local.soundquar}"
 OUT="${SQ_OUT:-build}"
 if [ "${SQ_TEST_BUILD:-0}" = "1" ]; then
@@ -30,6 +30,7 @@ APP="$OUT/SoundQuar.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/SoundQuar"
+strip -S "$APP/Contents/MacOS/SoundQuar"          # no debug records: they hold the folders of the computer that built it
 cp -R Resources/. "$APP/Contents/Resources/"
 cp build/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 

@@ -6,11 +6,17 @@
 //!
 //! It is created each time it opens and closed completely: a new window can be shown without taking the focus from the program
 //! the person works in, and closed it costs no memory. Its place is kept in %APPDATA%\SoundQuar\mini-place.txt.
+//!
+//! On Windows a window must never be made on the main thread here. A plain (not `async`) command runs inside a WebView2
+//! callback, and WebView2 answers nothing until that callback returns, so making a window there waits for ever: the window
+//! appears empty and the whole app stops obeying (0.8.0 to 0.11.0, seen on Windows 10). So the commands that open and close
+//! this window are `async`, the tray and the shortcut go through `aside`, and `open` refuses the main thread.
 
 use crate::window::{reachable, Rect};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::thread::ThreadId;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
@@ -34,12 +40,16 @@ pub struct MiniState {
     hotkey: AtomicBool,
     place: Mutex<Option<(f64, f64)>>,
     loaded: AtomicBool,
+    /// The thread that runs the windows: the state is made there, in `run`.
+    main: ThreadId,
+    /// Opening and closing go one after another. Never taken on the main thread: opening waits for it.
+    turn: Mutex<()>,
 }
 
 impl Default for MiniState {
     fn default() -> Self {
         // on top unless the main window says otherwise; the shortcut only once the main window asks for it
-        Self { on_top: AtomicBool::new(true), hotkey: AtomicBool::new(false), place: Mutex::new(None), loaded: AtomicBool::new(false) }
+        Self { on_top: AtomicBool::new(true), hotkey: AtomicBool::new(false), place: Mutex::new(None), loaded: AtomicBool::new(false), main: std::thread::current().id(), turn: Mutex::new(()) }
     }
 }
 
@@ -114,13 +124,31 @@ fn screens(app: &AppHandle) -> (Vec<LRect>, LRect) {
     (all, work)
 }
 
-pub fn is_open(app: &AppHandle) -> bool {
+fn is_open(app: &AppHandle) -> bool {
     app.get_webview_window(LABEL).is_some()
 }
 
-/// Opens the small window (it appears without taking the focus). Already open: brought to the front.
+impl MiniState {
+    /// An error instead of an app that hangs, see the top of the file.
+    fn not_on_the_main_thread(&self) -> Result<(), String> {
+        if std::thread::current().id() == self.main { Err("mini_on_main_thread".into()) } else { Ok(()) }
+    }
+}
+
+/// Runs `f` away from the main thread, for the tray and the shortcut.
+fn aside(app: &AppHandle, f: fn(&AppHandle)) {
+    let app = app.clone();
+    std::thread::spawn(move || f(&app));
+}
+
+/// Opens the small window (it appears without taking the focus). Already open: brought to the front. Not from the main thread.
 pub fn open(app: &AppHandle) -> Result<(), String> {
     let st = app.state::<MiniState>();
+    st.not_on_the_main_thread()?;
+    let _turn = st.turn.lock();
+    open_now(app, &st)
+}
+fn open_now(app: &AppHandle, st: &MiniState) -> Result<(), String> {
     let on_top = st.on_top.load(Ordering::Relaxed);
     if let Some(w) = app.get_webview_window(LABEL) {
         let _ = w.set_always_on_top(on_top);
@@ -128,7 +156,7 @@ pub fn open(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let (all, work) = screens(app);
-    let (x, y) = place(saved_place(&st), &all, work);
+    let (x, y) = place(saved_place(st), &all, work);
     let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title("SoundQuar: мини-плеер")
         .inner_size(WIDTH, HEIGHT)
@@ -146,7 +174,7 @@ pub fn open(app: &AppHandle) -> Result<(), String> {
         .initialization_script(START_JS);
     // Every window that shares the WebView2 data folder must use the same flags (see lib.rs BROWSER_ARGS).
     #[cfg(windows)]
-    let builder = builder.additional_browser_args(crate::BROWSER_ARGS);
+    let builder = builder.additional_browser_args(&crate::browser_args(app));
     let w = builder.build().map_err(|e| e.to_string())?;
     let handle = app.clone();
     w.on_window_event(move |e| match e {
@@ -173,11 +201,15 @@ pub fn close(app: &AppHandle) {
 
 /// The shortcut and the tray: open when closed, close when open.
 pub fn toggle(app: &AppHandle) {
-    if is_open(app) {
-        close(app);
-    } else {
-        let _ = open(app);
-    }
+    aside(app, |app| {
+        let st = app.state::<MiniState>();
+        let _turn = st.turn.lock();
+        if is_open(app) {
+            close(app);
+        } else {
+            let _ = open_now(app, &st);
+        }
+    });
 }
 
 /// "Back to the app": the small window closes, the main window comes to the front with the card open.
@@ -250,6 +282,58 @@ mod tests {
     fn the_shortcut_is_ctrl_alt_m() {
         assert_eq!(hotkey(), "Ctrl+Alt+M".parse::<Shortcut>().unwrap());
         assert_ne!(hotkey(), "Ctrl+Shift+M".parse::<Shortcut>().unwrap());
+    }
+    #[test]
+    fn the_main_thread_is_refused() {
+        let st = MiniState::default();
+        assert!(st.not_on_the_main_thread().is_err());
+        std::thread::scope(|s| { s.spawn(|| assert!(st.not_on_the_main_thread().is_ok())); });
+    }
+    /// What the rule above rests on: Tauri runs a plain command on the thread that got the page's message, an async one elsewhere.
+    #[test]
+    fn an_async_command_leaves_the_main_thread_and_a_plain_one_does_not() {
+        #[tauri::command]
+        fn plain() -> String { format!("{:?}", std::thread::current().id()) }
+        #[tauri::command]
+        async fn aside() -> String { format!("{:?}", std::thread::current().id()) }
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![plain, aside])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let w = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default()).build().unwrap();
+        let ask = |cmd: &str| {
+            let r = tauri::webview::InvokeRequest {
+                cmd: cmd.into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::default(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            };
+            tauri::test::get_ipc_response(&w, r).unwrap().deserialize::<String>().unwrap()
+        };
+        let here = format!("{:?}", std::thread::current().id());
+        assert_eq!(ask("plain"), here);
+        assert_ne!(ask("aside"), here);
+    }
+    /// Every command that makes or closes a window is async (all sources are read, so a new one is checked too).
+    #[test]
+    fn no_plain_command_touches_a_window() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        let mut seen = 0;
+        for f in std::fs::read_dir(dir).unwrap() {
+            let text = std::fs::read_to_string(f.unwrap().path()).unwrap();
+            let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+            for part in text.split("#[tauri::command]").skip(1) {
+                let body = &part[..part.find("\n}").unwrap()];
+                if ["mini::open", "mini::close", "mini::back", "mini::toggle", "WindowBuilder", ".close()", ".destroy()"].iter().any(|x| body.contains(x)) {
+                    seen += 1;
+                    assert!(body.contains("async fn "), "must be async:{body}");
+                }
+            }
+        }
+        assert_eq!(seen, 3, "mini_open, mini_close, mini_back");
     }
     #[test]
     fn the_mini_window_uses_the_same_start_flag_as_the_page_reads() {

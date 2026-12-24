@@ -8,6 +8,9 @@ import { siteOpen } from '../lib/tauri';
 import { Cover } from '../ui/art';
 import { Panel, plural } from '../ui/common';
 import * as I from '../ui/icons';
+import { useTrackMenu } from '../ui/QueuePanel';
+import { useDesign } from '../ui/design';
+import { RibsPlaylist } from '../ribs/pages/Playlist';
 
 const pathOf = (u: string | null) => { try { return u ? new URL(u).pathname : '/'; } catch { return '/'; } };
 
@@ -19,8 +22,9 @@ export function longDuration(ms: number): string {
 }
 
 const Row = memo(function Row({ index, track, playing, onPlay }: { index: number; track: Track; playing: boolean; onPlay: (t: Track) => void }) {
+  const menu = useTrackMenu(track);
   return (
-    <button type="button" onClick={() => onPlay(track)} aria-current={playing ? 'true' : undefined}
+    <button type="button" onClick={() => onPlay(track)} {...menu} aria-current={playing ? 'true' : undefined}
       className={`group flex w-full items-center gap-3 rounded-xl px-3 py-1.5 text-left transition-colors hover:bg-fade/5 ${playing ? 'bg-accent/15' : ''}`}>
       <span className="relative w-8 shrink-0 text-center text-sm tabular-nums text-ink-3">
         <span className="group-hover:invisible">{playing ? <I.Volume size={16} className="mx-auto text-accent-2" /> : index + 1}</span>
@@ -37,8 +41,8 @@ const Row = memo(function Row({ index, track, playing, onPlay }: { index: number
   );
 });
 
-export function PlaylistPage({ model, playlist, player, view, onBack }: {
-  model: PlaylistModel; playlist: PlaylistRef; player: PlayerStore; view: ReturnType<PlayerStore['getView']>; onBack: () => void;
+export function PlaylistPage({ model, playlist, player, view, onBack, from = 'Назад' }: {
+  model: PlaylistModel; playlist: PlaylistRef; player: PlayerStore; view: ReturnType<PlayerStore['getView']>; onBack: () => void; from?: string;
 }) {
   const v = useSyncExternalStore(model.subscribe, model.getView);
   useEffect(() => { void model.open(playlist); }, [model, playlist]);
@@ -71,6 +75,12 @@ export function PlaylistPage({ model, playlist, player, view, onBack }: {
   const loadedAll = v.remaining === 0 && v.state === 'ready';
   const duration = info?.durationMs ?? (loadedAll ? v.rows.reduce((a, r) => a + r.track.durationMs, 0) : null);
   const searching = v.query.trim().length > 0;
+  const { preset } = useDesign();
+  const site = () => void siteOpen(pathOf(info?.permalinkUrl ?? playlist.permalinkUrl));
+  if (preset === 'ribs') return (
+    <RibsPlaylist view={v} playlist={playlist} player={player} from={from} starting={view.starting} duration={duration ? longDuration(duration) : null} isPlaying={isPlaying} onTrack={track} onPlayAll={playAll}
+      onSite={site} onBack={onBack} onQuery={(q) => void model.setQuery(q)} onRetry={() => void model.open(playlist)} onMore={() => void model.loadMore()} end={end} />
+  );
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-6 px-8 py-6">
@@ -93,7 +103,7 @@ export function PlaylistPage({ model, playlist, player, view, onBack }: {
               className="sq-btn sq-btn-primary flex items-center gap-2 px-6 py-2.5 text-sm font-semibold transition-transform disabled:opacity-60">
               <I.Play size={16} fill /> {view.starting ? 'Запускаю…' : 'Играть'}
             </button>
-            <button type="button" onClick={() => void siteOpen(pathOf(info?.permalinkUrl ?? playlist.permalinkUrl))}
+            <button type="button" onClick={site}
               className="sq-btn sq-btn-ghost flex items-center gap-2 px-4 py-2.5 text-sm"><I.External size={16} /> Открыть на сайте</button>
           </div>
         </div>

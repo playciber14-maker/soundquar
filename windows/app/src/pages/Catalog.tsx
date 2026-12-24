@@ -7,14 +7,16 @@ import { clockTime, compact, samePage, type Artist, type Track } from '../lib/mo
 import { siteOpen } from '../lib/tauri';
 import { PageHeading } from '../ui/PageHead';
 import { useDesign } from '../ui/design';
-import { pageHead } from '../lib/design';
+import { isPlain, pageHead, plainStep, type PresetId } from '../lib/design';
 import { refFromCatalog, type PlaylistRef } from '../lib/playlist';
 import { Cover } from '../ui/art';
 import { Panel, PlaylistCard, Section, Strip, TrackCard, TrackRow, plural } from '../ui/common';
 import * as I from '../ui/icons';
+import { RibsCatalog } from '../ribs/pages/Catalog';
 
 const FILTERS: [SearchFilter, string][] = [['tracks', 'Треки'], ['playlists', 'Плейлисты'], ['albums', 'Альбомы'], ['users', 'Артисты']];
 const BAR_COLORS = ['#ef5350', '#f59e0b', '#b44cf0', '#6366f1', '#22c55e'];
+const barColor = (i: number, preset: PresetId) => (isPlain(preset) ? plainStep(i) : BAR_COLORS[i % BAR_COLORS.length]);
 const pathOf = (u: string | null) => { try { return u ? new URL(u).pathname : '/discover'; } catch { return '/discover'; } };
 
 export function CatalogPage({ model, player, view, onOpenPlaylist, incoming }: { model: CatalogModel; player: PlayerStore; view: ReturnType<PlayerStore['getView']>; onOpenPlaylist: (r: PlaylistRef) => void; incoming?: { q: string; tick: number } | null }) {
@@ -44,6 +46,7 @@ export function CatalogPage({ model, player, view, onOpenPlaylist, incoming }: {
   const surprise = async () => { setSurprising(true); try { const t = await model.surprise(); if (t) playTrack(t); } finally { setSurprising(false); } };
   const searching = query.trim().length > 0;
   const ready = v.state.kind === 'ready';
+  if (preset === 'ribs') return <RibsCatalog model={model} view={v} query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} surprising={surprising} onSurprise={() => void surprise()} isPlaying={isPlaying} playTrack={playTrack} playList={playList} openList={openList} />;
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-7 px-8 py-6">
@@ -157,6 +160,7 @@ function Showcase({ p, onPlay, onOpen }: { p: CatalogPlaylist; onPlay: () => voi
 }
 
 function Taste({ model, playTrack, isPlaying }: { model: CatalogModel; playTrack: (t: Track) => void; isPlaying: (t: Track) => boolean }) {
+  const { preset } = useDesign();
   const v = useSyncExternalStore(model.subscribe, model.getView);
   if (v.taste.length === 0) return null;
   return (
@@ -169,10 +173,10 @@ function Taste({ model, playTrack, isPlaying }: { model: CatalogModel; playTrack
         {v.taste.map((row, i) => (
           <div key={row.genre.name}>
             <div className="mb-2 flex items-center gap-3">
-              <span className="size-2.5 rounded-full" style={{ background: BAR_COLORS[i % BAR_COLORS.length] }} />
+              <span className="size-2.5 rounded-full" style={{ background: barColor(i, preset) }} />
               <span className="text-sm font-semibold">{row.genre.name}</span>
               <span className="text-sm tabular-nums text-ink-2">{row.genre.percent}%</span>
-              <div className="h-1.5 w-32 overflow-hidden rounded-full bg-fade/10"><div className="h-full rounded-full" style={{ width: `${row.genre.percent}%`, background: BAR_COLORS[i % BAR_COLORS.length] }} /></div>
+              <div className="h-1.5 w-32 overflow-hidden rounded-full bg-fade/10"><div className="h-full rounded-full" style={{ width: `${row.genre.percent}%`, background: barColor(i, preset) }} /></div>
               {row.related && <span className="text-xs text-ink-3">нет своего чарта, ближайший: {row.chart.genre}</span>}
             </div>
             <Strip>{row.tracks.map((t) => <TrackCard key={t.id} track={t} playing={isPlaying(t)} onPlay={playTrack} />)}</Strip>

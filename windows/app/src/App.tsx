@@ -5,10 +5,11 @@ import { NativeTransport } from './lib/native/transport';
 import { tauriEngine } from './lib/native/engine';
 import { loadCrossfade } from './lib/native/setting';
 import { makeResolver } from './lib/native/open';
-import { discordConfig, discordUpdate, emitApp, inTauri, listenApp, mediaUpdate, miniConfig, miniOpen, setCloseToTray, siteOpen, tauriTransport, updateCheck, updateInstall } from './lib/tauri';
+import { AccessModel } from './lib/access';
+import { accessMode, accessRestart, accessStatus, discordConfig, discordUpdate, emitApp, inTauri, listenApp, mediaUpdate, miniConfig, miniOpen, setCloseToTray, siteOpen, tauriTransport, updateCheck, updateInstall } from './lib/tauri';
 import { UpdateModel, attemptResult, type UpdateProgress } from './lib/update';
 import { APP_VERSION } from './lib/version';
-import { applyMiniCommand, loadMiniSettings, parseMiniCommand, relaySnapshots } from './lib/mini';
+import { applyMiniCommand, loadMiniSettings, parseMiniCommand, relayBars, relaySnapshots } from './lib/mini';
 import { handlePlayerKey } from './lib/keys';
 import { MiniOverlay } from './ui/MiniPlayer';
 import { webStorage } from './lib/store';
@@ -21,19 +22,21 @@ import { idbStore, MemoryStore } from './lib/cache';
 import { DataApi } from './lib/data';
 import { LibraryModel } from './lib/library';
 import { WaveformService } from './lib/waveform';
-import { previewCatalog, previewHome, previewPlaylist, previewSnapshot, previewWaveform } from './lib/preview';
+import { previewCatalog, previewHome, previewPlaylist, previewSearch, previewSnapshot, previewWaveform } from './lib/preview';
 import { PlaylistModel, type PlaylistRef } from './lib/playlist';
 import { CatalogModel, TrackPool } from './lib/catalog-model';
 import { HomeModel } from './lib/home';
 import { PlayerBar } from './ui/PlayerBar';
+import { QueuePanel, TrackMenuProvider } from './ui/QueuePanel';
 import { TitleBar } from './ui/TitleBar';
 import { LiveBackdrop } from './ui/LiveBackdrop';
 import { SiteStyleSync } from './ui/SiteStyleSync';
 import { useShortcuts } from './ui/useShortcuts';
 import { useCoverTint, useMusicPulse } from './ui/useAmbience';
+import { useWaveform } from './ui/useWaveform';
 import { Sidebar } from './ui/Sidebar';
 import { TopBar } from './ui/TopBar';
-import { useNav } from './ui/nav';
+import { PAGE_TITLES, useNav } from './ui/nav';
 import { Placeholder } from './pages/Placeholder';
 import { Settings } from './pages/Settings';
 import { LibraryPage } from './pages/Library';
@@ -42,9 +45,9 @@ import { CatalogPage } from './pages/Catalog';
 import { HomePage } from './pages/Home';
 import { PlaylistPage } from './pages/Playlist';
 
-function makeTransport(api: () => ApiClient): Transport {
+function makeTransport(api: () => ApiClient, holdsEnd: () => boolean): Transport {
   // the app's own player stands in front of the site transport: it plays everything; the site is only the way to its API
-  if (inTauri()) return new NativeTransport(tauriTransport(), { crossfade: () => loadCrossfade(webStorage()), engine: tauriEngine(), api });
+  if (inTauri()) return new NativeTransport(tauriTransport(), { crossfade: () => loadCrossfade(webStorage()), engine: tauriEngine(), api, stopAtEnd: holdsEnd });
   const q = new URLSearchParams(location.search);
   return mockTransport({ playing: q.get('paused') === null, position: Number(q.get('pos') ?? 42), liked: q.get('liked') !== null });
 }
@@ -52,9 +55,11 @@ function makeTransport(api: () => ApiClient): Transport {
 export function App() {
   const app = useMemo(() => {
     let apiRef: ApiClient | null = null;
-    const transport = makeTransport(() => apiRef as ApiClient);
+    let storeRef: PlayerStore | null = null;
+    const transport = makeTransport(() => apiRef as ApiClient, () => storeRef?.sleepHoldsEnd() ?? false);
     const real = inTauri();
     const store = new PlayerStore(transport);
+    storeRef = store;
     const api = new ApiClient(transport);
     apiRef = api;
     const data = new DataApi(api);
@@ -66,6 +71,7 @@ export function App() {
     const home = new HomeModel(data, pool, disk);
     const playlist = new PlaylistModel(data, pool, real ? undefined : (ref) => previewPlaylist(ref, Date.now(), Number(new URLSearchParams(location.search).get('n')) || ref.trackCount));
     if (!real) {                                                         // a browser preview shows invented data only
+      data.search = (query, kind) => previewSearch(query, kind);
       const snap = previewSnapshot(Date.now());
       library.showPreview(snap);
       pool.remember(snap.likedPool);
@@ -77,9 +83,12 @@ export function App() {
     // Updates (lib/update.ts, updater.rs). A browser preview asks nothing; ?update shows an invented offer.
     const updates = new UpdateModel({ current: APP_VERSION, kv: webStorage(), check: updateCheck, install: updateInstall });
     if (!real && new URLSearchParams(location.search).has('update')) updates.showPreview({ version: '0.9.1', notes: 'Что нового:\n• пример заметок к версии' });
-    return { store, api, library, catalog, home, playlist, waveformFor, transport, updates };
+    // Access to SoundCloud (lib/access.ts, access.rs). ?access=<state> shows an invented state in a browser preview.
+    const access = new AccessModel({ status: accessStatus, setMode: accessMode, restart: accessRestart, notice: (t, s) => store.showNotice(t, s), playing: () => store.getClock().playing });
+    if (!real) { const q = new URLSearchParams(location.search); access.showPreview(q.get('access'), q.get('mode')); }
+    return { store, api, library, catalog, home, playlist, waveformFor, transport, updates, access };
   }, []);
-  const { store, library, catalog, home, playlist, waveformFor, updates } = app;
+  const { store, library, catalog, home, playlist, waveformFor, updates, access } = app;
   useEffect(() => () => { app.store.dispose(); app.api.dispose(); if (app.transport instanceof NativeTransport) app.transport.dispose(); }, [app]);
   const view = useSyncExternalStore(store.subscribeView, store.getView);
   useMusicPulse(store, waveformFor);
@@ -101,6 +110,12 @@ export function App() {
     const off = listenApp('update-progress', (p) => updates.progress(p as UpdateProgress));
     return () => { off(); updates.stop(); };
   }, [store, updates]);
+  useEffect(() => {
+    if (!inTauri()) return undefined;
+    const off = listenApp('access-state', (x) => access.take(x));
+    access.start();
+    return () => { off(); access.stop(); };
+  }, [access]);
   // The tray and the media keys (tray.rs, media.rs): to the own player while it plays, to the site otherwise (lib/keys.ts).
   useEffect(() => listenApp('player-key', (x) => { handlePlayerKey(store, x); }), [store]);
 
@@ -114,13 +129,19 @@ export function App() {
     void miniConfig(m.onTop, m.hotkey).catch(() => undefined);
     let relay: (() => void) | null = null;
     const offs = [
-      listenApp('mini-hello', () => { relay?.(); relay = relaySnapshots(store, (snap) => { void emitApp('mini', 'mini-state', snap).catch(() => undefined); }); }),
+      listenApp('mini-hello', () => {
+        relay?.();
+        const a = relaySnapshots(store, (snap) => { void emitApp('mini', 'mini-state', snap).catch(() => undefined); });
+        const b = relayBars(store, waveformFor, (x) => { void emitApp('mini', 'mini-bars', x).catch(() => undefined); });
+        relay = () => { a(); b(); };
+      }),
       listenApp('mini-closed', () => { relay?.(); relay = null; }),
       listenApp('mini-command', (x) => { const c = parseMiniCommand(x); if (c) applyMiniCommand(store, c); }),
       listenApp('mini-back', () => setCard(true)),
     ];
     return () => { offs.forEach((f) => f()); relay?.(); };
-  }, [store]);
+  }, [store, waveformFor]);
+  const cardBars = useWaveform(waveformFor, card && view.hasTrack ? view.track.url : null);
 
   // The Catalog's "from your taste" rows follow the Library's genre fingerprint (previews keep their invented rows).
   const lib = useSyncExternalStore(library.subscribe, library.getView);
@@ -162,6 +183,12 @@ export function App() {
     else if (nav.page === 'catalog') void catalog.refresh();
     else if (nav.page === 'home') void home.update(homeInput(true));
   };
+  // a browser preview opens the queue screen at once with ?queue (to look at it)
+  useEffect(() => {
+    if (inTauri() || !new URLSearchParams(location.search).has('queue')) return undefined;
+    const id = setTimeout(() => { if (!store.getView().queueOpen) store.toggleQueue(); }, 400);
+    return () => clearTimeout(id);
+  }, [store]);
   useShortcuts({ store, focusSearch, goTo, back: walk(nav.back), forward: walk(nav.forward), mini: () => setCard((c) => !c) });
   const openList = (r: PlaylistRef) => { remember(); for (const k of [...scrolls.current.keys()]) if (k > nav.at) scrolls.current.delete(k); nav.openPlaylist(r); };
 
@@ -178,11 +205,12 @@ export function App() {
               store={store} canBack={nav.canBack} canForward={nav.canForward} onBack={walk(nav.back)} onForward={walk(nav.forward)}
               onReload={reload} onSearch={search} onUpload={() => void siteOpen('/upload')} inputRef={searchBox} updates={updates}
             />
+            <TrackMenuProvider store={store}>
             <main ref={main} className="relative z-[1] min-h-0 flex-1 overflow-y-auto" style={{ paddingBottom: view.hasTrack ? 144 : 0 }}>
               <AnimatePresence mode="wait" initial={false}>
                 <motion.div key={`${nav.at}:${nav.page}:${nav.playlist?.id ?? ''}`} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }} onAnimationStart={() => restore(nav.at)}>
-                  {nav.playlist ? <PlaylistPage model={playlist} playlist={nav.playlist} player={store} view={view} onBack={walk(nav.back)} />
-                    : nav.page === 'settings' ? <Settings store={store} library={library} updates={updates} />
+                  {nav.playlist ? <PlaylistPage model={playlist} playlist={nav.playlist} player={store} view={view} onBack={walk(nav.back)} from={PAGE_TITLES[nav.page]} />
+                    : nav.page === 'settings' ? <Settings store={store} library={library} updates={updates} access={access} onClose={nav.canBack ? walk(nav.back) : () => goTo('home')} />
                     : nav.page === 'library' ? <LibraryPage model={library} player={store} view={view} onOpenPlaylist={openList} />
                     : nav.page === 'home' ? <HomePage home={home} library={library} catalog={catalog} player={store} view={view} waveformFor={waveformFor} onRefresh={() => void home.update(homeInput(true))} onOpenPlaylist={openList} />
                     : nav.page === 'catalog' ? <CatalogPage model={catalog} player={store} view={view} onOpenPlaylist={openList} incoming={incoming} />
@@ -191,9 +219,11 @@ export function App() {
                 </motion.div>
               </AnimatePresence>
             </main>
+            </TrackMenuProvider>
+            <QueuePanel store={store} />
             <PlayerBar store={store} waveformFor={waveformFor} onMini={() => setCard(true)} />
           </div>
-          <MiniOverlay s={store} open={card} onClose={closeCard} onDetach={detach} />
+          <MiniOverlay s={store} bars={cardBars} open={card} onClose={closeCard} onDetach={detach} />
         </div>
       </div>
     </MotionConfig>

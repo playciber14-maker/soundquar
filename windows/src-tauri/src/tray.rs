@@ -49,6 +49,7 @@ fn toggle_main(app: &AppHandle) {
     let showing = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false);
     if showing {
         let _ = w.hide();
+        crate::seen::check(app, None);
     } else {
         crate::show_main(app);
     }

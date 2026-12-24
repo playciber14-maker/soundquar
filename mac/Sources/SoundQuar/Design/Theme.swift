@@ -4,7 +4,7 @@ import SwiftUI
 /// A design preset: the whole look of the app (colours, fonts, shapes, ornaments, motion).
 /// Switching it re-renders every native page at once.
 enum DesignPreset: String, CaseIterable, Codable, Identifiable {
-    case gothic, cute, y2k, glitch, classic
+    case gothic, cute, y2k, glitch, ribs, classic, black, white, gray
     var id: String { rawValue }
 
     /// The style a new install starts with (an install that already chose one keeps its choice).
@@ -16,7 +16,26 @@ enum DesignPreset: String, CaseIterable, Codable, Identifiable {
         case .cute: return "Creepy cute"
         case .y2k: return "Y2K"
         case .glitch: return "Glitchcore"
+        case .ribs: return "На рёбрах"
         case .classic: return "Классика"
+        case .black: return "Чёрная"
+        case .white: return "Белая"
+        case .gray: return "Серая"
+        }
+    }
+
+    /// The plain presets: one flat black, white or grey, the shapes of Классика without its colours, glow and moving background.
+    var plain: Bool { self == .black || self == .white || self == .gray }
+
+    /// The shapes and layout a preset is drawn with.
+    var look: DesignLook {
+        switch self {
+        case .gothic: return .gothic
+        case .cute: return .cute
+        case .y2k: return .y2k
+        case .glitch: return .glitch
+        case .ribs: return .ribs
+        case .classic, .black, .white, .gray: return .classic
         }
     }
 
@@ -27,9 +46,16 @@ enum DesignPreset: String, CaseIterable, Codable, Identifiable {
         case .cute: return .cute
         case .y2k: return .y2k
         case .glitch: return .glitch
+        case .ribs: return .ribs
+        case .black: return .black
+        case .white: return .white
+        case .gray: return .gray
         }
     }
 }
+
+/// The shapes a page can be drawn with: every preset has its own, the plain ones share Классика's.
+enum DesignLook { case gothic, cute, y2k, glitch, ribs, classic }
 
 /// How text is set in a preset. `nil` font names mean the system font.
 struct FontSet: Equatable {
@@ -109,12 +135,38 @@ struct DesignTokens: Equatable {
         fonts: FontSet(title: "Impact", display: "Impact", body: "Verdana", label: "Andale Mono",
                        bodyScale: 0.94, displayScale: 1.05),
         siteCSS: "glitchcore")
+
+    /// "На рёбрах" (the user's own design, 2026-12): X-ray film on a light table, like the music cut on X-rays in the
+    /// 1950s. Lamp white, aluminium rails, blue film, a red grease pencil; dressed up for New Year (Data/Season.swift).
+    static let ribs = DesignTokens(
+        sidebarTop: RibsColor.rail, sidebarBottom: RibsColor.rail, contentTop: RibsColor.lamp, contentBottom: RibsColor.lamp,
+        surface: 0xdce6ea, divider: RibsColor.railEdge,
+        textPrimary: RibsColor.ink, textSecondary: 0x2f4450, textMuted: 0x4c606c,
+        accent: RibsColor.pencil, accent2: 0xb3231a, onAccent: 0xffffff, ornament: RibsColor.ink, corner: 3,
+        fonts: FontSet(title: "Marck Script", display: "Fira Sans Condensed", body: "Fira Sans Condensed", label: "Fira Sans Condensed",
+                       bodyScale: 1.1, displayScale: 1.08),
+        siteCSS: "ribs", light: true)
+
+    /// One colour for the whole window and greys for the rest (the user's wish, 2026-12-24).
+    static let black = plain(0x000000, surface: 0x121212, line: 0x2b2b2b, ink: 0xf5f5f5, 0xbdbdbd, 0x8c8c8c, accent: 0xffffff, on: 0x000000, css: "black")
+    static let white = plain(0xffffff, surface: 0xf4f4f4, line: 0xd6d6d6, ink: 0x111111, 0x484848, 0x707070, accent: 0x111111, on: 0xffffff, css: "white", light: true)
+    static let gray = plain(0x3a3a3a, surface: 0x474747, line: 0x5f5f5f, ink: 0xf7f7f7, 0xd6d6d6, 0xb0b0b0, accent: 0xffffff, on: 0x1c1c1c, css: "gray")
+
+    private static func plain(_ bg: UInt32, surface: UInt32, line: UInt32, ink: UInt32, _ ink2: UInt32, _ ink3: UInt32,
+                              accent: UInt32, on: UInt32, css: String, light: Bool = false) -> DesignTokens {
+        DesignTokens(sidebarTop: bg, sidebarBottom: bg, contentTop: bg, contentBottom: bg, surface: surface, divider: line,
+                     textPrimary: ink, textSecondary: ink2, textMuted: ink3, accent: accent, accent2: accent, onAccent: on,
+                     ornament: line, corner: 12, fonts: FontSet(), siteCSS: css, light: light)
+    }
 }
 
 /// The preset in use. Set by ThemeManager (and by the preview renderer).
 enum SQDesign {
     nonisolated(unsafe) static var preset: DesignPreset = .classic
     static var tokens: DesignTokens { preset.tokens }
+    static var look: DesignLook { preset.look }
+    /// A flat black, white or grey: nothing glows, no glass, no colour but the covers'.
+    static var plain: Bool { preset.plain }
 
     /// A page title: English in the gothic preset (its blackletter font has no Cyrillic), Russian otherwise.
     static func title(_ ru: String, _ en: String) -> String { preset == .gothic ? en : ru }
@@ -142,7 +194,7 @@ extension Font {
     /// Fixed page titles ("History", "Catalog"). Gothic draws them in blackletter.
     static func sqTitle(_ size: CGFloat) -> Font {
         let f = SQDesign.tokens.fonts
-        if let name = f.title { return .custom(name, size: size * (name == "UnifrakturMaguntia" ? 1.25 : f.displayScale)) }
+        if let name = f.title { return .custom(name, size: size * (name == "UnifrakturMaguntia" ? 1.25 : name == "Marck Script" ? 1.3 : f.displayScale)) }
         return sqDisplay(size, .bold)
     }
 
@@ -151,6 +203,13 @@ extension Font {
         let f = SQDesign.tokens.fonts
         if let name = f.label { return .custom(name, size: size).weight(weight) }
         return sq(size, weight)
+    }
+}
+
+extension Font {
+    /// Numbers in columns (times, counts): Menlo, except in "На рёбрах", which sets them in its own face with even digits.
+    static func sqMono(_ size: CGFloat) -> Font {
+        SQDesign.preset == .ribs ? .custom("Fira Sans Condensed", size: size * 1.18).monospacedDigit() : .custom("Menlo", size: size)
     }
 }
 

@@ -16,6 +16,7 @@ struct TrackState: Equatable {
     var shuffle = false          // the queue plays shuffled
     var canShuffle = false       // the shuffle button is shown
     var skipping = false         // next/previous pressed, the new track has not started yet
+    var repeatMode = RepeatMode.off
     var hasTrack: Bool { !title.isEmpty }
 
     /// Equal apart from the playing position (which changes every second).
@@ -37,6 +38,32 @@ final class PlaybackClock: ObservableObject {
 final class PlayerPresence: ObservableObject {
     @Published fileprivate(set) var hasTrack = false
     @Published fileprivate(set) var notice: String?
+    /// The queue screen is open (0.9.1).
+    @Published fileprivate(set) var queueOpen = false
+}
+
+/// What the queue screen shows (0.9.1), published apart from the player state: only the open queue screen redraws when the
+/// queue changes, and nothing redraws when only the position moves.
+@MainActor
+final class QueueModel: ObservableObject {
+    @Published fileprivate(set) var current: QueueEntry?
+    @Published fileprivate(set) var upcoming: [QueueEntry] = []
+    @Published fileprivate(set) var repeatMode = RepeatMode.off
+    /// Changes of the queue so far (tests: the queue screen is told).
+    private(set) var version = 0
+
+    /// Preview renders: a made-up queue.
+    func showPreview(current: QueueEntry?, upcoming: [QueueEntry], repeatMode: RepeatMode = .off) {
+        self.current = current; self.upcoming = upcoming; self.repeatMode = repeatMode
+    }
+
+    fileprivate func update(_ q: PlayQueue) {
+        version += 1
+        let cur = q.currentEntry, up = Array(q.upcomingEntries)
+        if current != cur { current = cur }
+        if upcoming != up { upcoming = up }
+        if repeatMode != q.repeatMode { repeatMode = q.repeatMode }
+    }
 }
 
 enum PlayerCommand: String { case play, pause, toggle, next, previous }
@@ -95,6 +122,7 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
             if clock.duration != state.duration { clock.duration = state.duration }
             if clock.playing != state.playing { clock.playing = state.playing }
             if presence.hasTrack != state.hasTrack { presence.hasTrack = state.hasTrack }
+            if !state.hasTrack, presence.queueOpen { presence.queueOpen = false }
             stateAt = Date()
             stateChanges.send(state)
         }
@@ -128,6 +156,7 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
                          playing: s.playing, starting: self.playlistStarting, reportedAt: self.stateAt)
         }
         sleep.perform = { [weak self] e in self?.sleepEffect(e) }
+        queue.repeatMode = repeatWanted
     }
 
     /// The sleep timer paused the music and the user has not played anything since: nothing may start by itself.
@@ -192,7 +221,9 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
                     self?.onLikeChanged?(t, on)
                 }),
             // the setting; none while the sleep timer waits for the end of the track (it pauses before the next one)
-            crossfade: { [weak self] in self?.crossfadeSeconds ?? 0 })
+            crossfade: { [weak self] in self?.crossfadeSeconds ?? 0 },
+            // and when that track ends, nothing plays on: not the next track, not a repeat
+            stopAtEnd: { [weak self] in self?.sleep.mode == .endOfTrack })
         useNative(nb)
         AudioOutput.watch { [weak nb] in nb?.outputDeviceChanged() }
     }
@@ -207,7 +238,10 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         nb.setVolume(outputVolume)
         nb.onState = { [weak self] s in self?.nativeState(s) }
         nb.onNotice = { [weak self] m in self?.show(m, for: 6) }
+        nb.setRepeat(repeatWanted)
+        nb.onQueue = { [weak self, weak nb] in if let self, let nb, self.native === nb { self.queue.update(nb.queue) } }
         native = nb
+        queue.update(nb.queue)
     }
 
     private func nativeState(_ s: TrackState) {
@@ -447,6 +481,65 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         shuffleWanted = on
         UserDefaults.standard.set(on, forKey: "shuffle")
         native?.setShuffle(on)
+    }
+
+    // MARK: Repeat (0.9.1)
+
+    /// Off, the list or one track. Kept between launches (`repeatMode`; the self-test hands in its own store).
+    var repeatStore: UserDefaults = .standard {
+        didSet { repeatWanted = RepeatMode.stored(repeatStore.object(forKey: "repeatMode")); native?.setRepeat(repeatWanted); syncQueue() }
+    }
+    private(set) lazy var repeatWanted = RepeatMode.stored(repeatStore.object(forKey: "repeatMode"))
+
+    func setRepeat(_ m: RepeatMode) {
+        repeatWanted = m
+        repeatStore.set(m.rawValue, forKey: "repeatMode")
+        native?.setRepeat(m)
+        syncQueue()
+    }
+
+    /// The button: off → list → track → off.
+    func cycleRepeat() { setRepeat(repeatWanted.following) }
+
+    // MARK: The queue screen and "Play next" / "Add to queue" (0.9.1)
+
+    let queue = QueueModel()
+    /// "Play next" / "Add to queue" for the pages (one object, so the pages are not redrawn for a new one).
+    private(set) lazy var trackActions = TrackQueueActions(player: self)
+
+    private func syncQueue() {
+        if let native { queue.update(native.queue) } else if queue.repeatMode != repeatWanted { queue.repeatMode = repeatWanted }
+    }
+
+    func toggleQueue() { presence.queueOpen.toggle() }
+    /// Preview renders: the queue screen open.
+    func showQueueForPreview() { presence.queueOpen = true }
+    func closeQueue() { if presence.queueOpen { presence.queueOpen = false } }
+
+    /// "Play next" (`next`) or "Add to queue" from a track card or row. With nothing playing the track starts.
+    func enqueue(_ t: Track, next: Bool) {
+        guard let native else { return }
+        guard native.active else { play(t, in: [t]); return }
+        if native.enqueue(t, next: next) {
+            show(next ? "Следующим: «\(t.title)»" : "В очереди: «\(t.title)»", for: 3)
+        }
+    }
+
+    /// A click on a track in the queue screen.
+    func playQueued(entry id: Int) {
+        guard let native, native.active else { return }
+        userStarts()
+        native.playQueued(entry: id)
+    }
+
+    func removeQueued(entry id: Int) { native?.removeQueued(entry: id) }
+    func moveQueued(from source: IndexSet, to destination: Int) { native?.moveQueued(from: source, to: destination) }
+
+    /// "Clear next": also a playlist that is still loading stops adding to the queue.
+    func clearUpcoming() {
+        guard let native, native.active else { return }
+        playlistToken += 1
+        native.clearUpcoming()
     }
 
     // MARK: Notice

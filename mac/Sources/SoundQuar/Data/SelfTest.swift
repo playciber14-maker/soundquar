@@ -13,7 +13,7 @@ enum SelfTest {
         if !ok { failures += 1; print("FAIL: \(message)") }
     }
 
-    private static func track(_ genre: String?, id: Int = 1) -> Track {
+    static func track(_ genre: String?, id: Int = 1) -> Track {
         var json: [String: Any] = ["id": id, "title": "t\(id)"]
         if let genre { json["genre"] = genre }
         return Track(json: json)!
@@ -371,6 +371,17 @@ enum SelfTest {
         let greyOnly = gothicColors.allSatisfy(isGrey)
         check(greyOnly, "gothic: palette is black, white and greys only")
         check(Contrast.ratio(g.onAccent, g.accent) >= 7, "gothic: icons on the white accent are readable")
+        // The plain presets: one flat colour for the whole window, greys only, the shapes of Классика
+        check(DesignPreset.allCases.filter(\.plain) == [.black, .white, .gray], "plain: three presets")
+        check(DesignPreset.black.tokens.contentTop == 0x000000 && DesignPreset.white.tokens.contentTop == 0xffffff, "plain: pure black and pure white")
+        for p in DesignPreset.allCases where p.plain {
+            let t = p.tokens
+            check(Set([t.sidebarTop, t.sidebarBottom, t.contentTop, t.contentBottom]).count == 1, "\(p.rawValue): one flat colour")
+            check([t.contentTop, t.surface, t.divider, t.textPrimary, t.textSecondary, t.textMuted, t.accent, t.accent2, t.ornament, t.onAccent].allSatisfy(isGrey), "\(p.rawValue): greys only")
+            check([t.contentTop, t.surface].allSatisfy { Contrast.ratio(t.textMuted, $0) >= 4 } && Contrast.ratio(t.onAccent, t.accent) >= 7, "\(p.rawValue): muted text and icons are readable")
+            check(p.look == .classic, "\(p.rawValue): drawn with the shapes of classic")
+        }
+        check(DesignPreset.white.tokens.light && !DesignPreset.black.tokens.light && !DesignPreset.gray.tokens.light, "plain: only white is light")
         let savedPreset = SQDesign.preset
         SQDesign.preset = .gothic
         check(SQDesign.title("История", "History") == "History", "gothic: English page titles")
@@ -496,21 +507,37 @@ enum SelfTest {
         check(SidebarView.railWidth < SidebarView.openWidth, "sidebar: rail narrower than the slid-out menu")
 
         // --- A cover view given another address (the player bar on a track change) shows the new picture
-        sleepLogicCheck()
-        miniPlacementCheck()
-        MainActor.assumeIsolated { sleepTimerCheck() }
-        MainActor.assumeIsolated { nativePlayerCheck() }
-        streamPickCheck()
-        playQueueCheck()
-        MainActor.assumeIsolated { nativePlaybackCheck() }
-        MainActor.assumeIsolated { playlistLoaderCheck() }
-        MainActor.assumeIsolated { playerReliabilityCheck() }
-        MainActor.assumeIsolated { likeCheck() }
-        MainActor.assumeIsolated { coverSwitchCheck() }
-        MainActor.assumeIsolated { siteBridgeCheck() }
-        MainActor.assumeIsolated { siteGuardCheck() }
-        discordCheck()
-        MainActor.assumeIsolated { updateCheck() }
+        // The checks that play sound wait for it in real time. SQ_SELFTEST_PART=player, change or rest runs one share of them, so
+        // that the three can run side by side (scripts/selftest.sh); without it everything runs one after another.
+        let part = ProcessInfo.processInfo.environment["SQ_SELFTEST_PART"]
+        if part == nil || part == "player" {
+            MainActor.assumeIsolated { nativePlaybackCheck() }
+        }
+        if part == nil || part == "change" {
+            MainActor.assumeIsolated { skipCheck() }
+            crossfadeLogicCheck()
+            MainActor.assumeIsolated { crossfadeCheck() }
+        }
+        if part == nil || part == "rest" {
+            sleepLogicCheck()
+            miniPlacementCheck()
+            MainActor.assumeIsolated { sleepTimerCheck() }
+            MainActor.assumeIsolated { nativePlayerCheck() }
+            streamPickCheck()
+            playQueueCheck()
+            queueEditCheck()
+            MainActor.assumeIsolated { repeatPlaybackCheck() }
+            MainActor.assumeIsolated { queueBridgeCheck() }
+            MainActor.assumeIsolated { playlistLoaderCheck() }
+            MainActor.assumeIsolated { playerReliabilityCheck() }
+            MainActor.assumeIsolated { likeCheck() }
+            MainActor.assumeIsolated { coverSwitchCheck() }
+            MainActor.assumeIsolated { siteBridgeCheck() }
+            MainActor.assumeIsolated { siteGuardCheck() }
+            discordCheck()
+            MainActor.assumeIsolated { updateCheck() }
+            MainActor.assumeIsolated { ribsChecks() }
+        }
 
         print(failures == 0 ? "SELFTEST OK (\(checks) checks)" : "SELFTEST FAILED: \(failures) of \(checks) checks")
         return failures == 0 ? 0 : 1
@@ -1480,9 +1507,6 @@ enum SelfTest {
             check(pb.queue.tracks.map(\.id) == [2, 1] && pb.state.title == "t2", "playback: the pressed track joins the list")
             pb.deactivate()
         }
-        skipCheck()
-        crossfadeLogicCheck()
-        crossfadeCheck()
     }
 
     // MARK: Crossfade (smooth transition between tracks)
@@ -1805,7 +1829,7 @@ enum SelfTest {
     // MARK: Native player (stage M1)
 
     /// A quiet test tone as a WAV file: `seconds` long, 8 kHz, 16 bit, mono.
-    private static func toneFile(seconds: Double, name: String, amplitude: Double = 2000) -> URL {
+    static func toneFile(seconds: Double, name: String, amplitude: Double = 2000) -> URL {
         let rate = 8000, n = Int(Double(rate) * seconds)
         var d = Data()
         func u32(_ v: Int) { var x = UInt32(v).littleEndian; d.append(Data(bytes: &x, count: 4)) }
@@ -1814,13 +1838,13 @@ enum SelfTest {
         u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
         d.append("data".data(using: .ascii)!); u32(n * 2)
         for i in 0..<n { u16(Int(Int16(truncatingIfNeeded: Int(amplitude * sin(Double(i) * 2 * .pi * 440 / Double(rate)))) ) & 0xFFFF) }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sq-selftest-\(name).wav")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sq-selftest-\(ProcessInfo.processInfo.processIdentifier)-\(name).wav")
         try? d.write(to: url)
         return url
     }
 
     /// Runs the main loop until `done` or `timeout` seconds.
-    @MainActor private static func pump(_ timeout: Double, until done: () -> Bool) {
+    @MainActor static func pump(_ timeout: Double, until done: () -> Bool) {
         let end = Date().addingTimeInterval(timeout)
         while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
     }

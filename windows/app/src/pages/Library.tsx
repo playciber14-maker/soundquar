@@ -7,11 +7,12 @@ import { siteOpen } from '../lib/tauri';
 import { refFromItem, type PlaylistRef } from '../lib/playlist';
 import { PageHeading } from '../ui/PageHead';
 import { useDesign } from '../ui/design';
-import { pageHead } from '../lib/design';
+import { pageHead, isPlain, plainStep, shapeOf } from '../lib/design';
 import { Avatar } from '../ui/Avatar';
 import { Cover } from '../ui/art';
-import { Panel, PlaylistCard, Section, Strip, TrackCard, TrackRow, plural } from '../ui/common';
+import { Panel, PlaylistCard, Section, Strip, TrackCard, TrackRow, plural, MenuButton } from '../ui/common';
 import * as I from '../ui/icons';
+import { RibsLibrary } from '../ribs/pages/Library';
 
 const BAR_COLORS = ['#ef5350', '#f59e0b', '#b44cf0', '#6366f1', '#22c55e'];
 type Tab = 'overview' | 'likes' | 'playlists' | 'albums' | 'artists';
@@ -49,6 +50,7 @@ export function LibraryPage({ model, player, view, onOpenPlaylist }: { model: Li
   const openPl = (p: PlaylistItem) => onOpenPlaylist(refFromItem(p));
   const playPl = (p: PlaylistItem) => player.playList({ id: String(p.id), isSystem: false });
   const yourSound = useMemo(() => s?.likedPool ?? [], [s]);
+  if (preset === 'ribs') return <RibsLibrary model={model} view={v} player={player} isPlaying={isPlaying} tab={tab} onTab={setTab} onOpen={openPl} onPlayList={playPl} />;
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-7 px-8 py-6">
@@ -146,7 +148,7 @@ export function tone(hex: string, mono: boolean): string {
 
 function Fingerprint({ fp }: { fp: NonNullable<NonNullable<LibraryView['snapshot']>['fingerprint']> }) {
   const { preset } = useDesign();
-  const color = (i: number, other: boolean) => (other ? 'rgba(122,99,136,0.5)' : tone(BAR_COLORS[i % BAR_COLORS.length], preset === 'gothic'));
+  const color = (i: number, other: boolean) => (other ? (isPlain(preset) ? 'var(--color-line)' : 'rgba(122,99,136,0.5)') : isPlain(preset) ? plainStep(i) : tone(BAR_COLORS[i % BAR_COLORS.length], preset === 'gothic'));
   const shape = (c: string): React.CSSProperties => {
     switch (preset) {
       case 'gothic': case 'glitch': return { background: c, outline: '1px solid #000', outlineOffset: -1 };
@@ -160,7 +162,7 @@ function Fingerprint({ fp }: { fp: NonNullable<NonNullable<LibraryView['snapshot
   return (
     <div>
       <div className={`mb-3 text-xs font-semibold text-ink-2 ${preset === 'gothic' ? 'font-label' : ''} ${preset === 'cute' ? '' : 'tracking-[0.2em]'}`}>{title}</div>
-      <div className={`flex h-[26px] ${preset === 'classic' ? 'gap-[3px]' : 'gap-0.5'}`} role="img" aria-label={fp.shares.map((x) => `${x.name} ${x.percent}%`).join(', ')}>
+      <div className={`flex h-[26px] ${shapeOf(preset) === 'classic' ? 'gap-[3px]' : 'gap-0.5'}`} role="img" aria-label={fp.shares.map((x) => `${x.name} ${x.percent}%`).join(', ')}>
         {fp.shares.map((x, i) => <div key={x.name} style={{ flex: Math.max(x.percent, 1), ...shape(color(i, x.isOther)) }} />)}
       </div>
       <ul className="mt-3 flex flex-wrap gap-x-[22px] gap-y-1 text-sm">
@@ -185,13 +187,13 @@ function Fresh({ tracks, loading, now, play, isPlaying }: { tracks: Track[]; loa
   return (
     <Section title="Свежее от подписок" count={tracks.length}>
       <div className="grid gap-5 md:grid-cols-[minmax(0,15rem)_1fr]">
-        <button type="button" onClick={() => play(first)} className="group relative text-left">
+        <MenuButton track={first} onClick={() => play(first)} className="group relative text-left">
           <Cover url={first.artworkUrl ?? first.artistAvatarUrl} title={first.title} size="t500x500" className={`w-full ${isPlaying(first) ? 'ring-2 ring-accent' : ''}`} />
           <span className="absolute top-3 left-3 rounded-md bg-accent px-2 py-0.5 text-[11px] font-bold tracking-wider text-on-accent">НОВОЕ · {ageLabel(dateOf(first), now)}</span>
           <div className="mt-2 truncate text-base font-bold">{first.title}</div>
           <div className="truncate text-sm text-ink-2">{first.artist}</div>
           <span className="absolute right-3 bottom-[4.2rem] grid size-12 place-items-center rounded-full bg-accent text-on-accent opacity-0 shadow-lg transition-opacity group-hover:opacity-100"><I.Play size={20} fill /></span>
-        </button>
+        </MenuButton>
         <div className="flex flex-col">
           {rest.slice(0, 6).map((t) => <TrackRow key={t.id} track={t} playing={isPlaying(t)} onPlay={play} right={ageLabel(dateOf(t), now)} />)}
         </div>

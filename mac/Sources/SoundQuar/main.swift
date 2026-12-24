@@ -11,6 +11,8 @@ if let code = UpdateE2E.handle(CommandLine.arguments) { exit(code) }    // test 
 
 // `SoundQuar --render-previews <folder>` draws every page in every preset on made-up data and exits.
 if CommandLine.arguments.contains("--bench-scroll") { exit(MainActor.assumeIsolated { ScrollBench.run() }) }
+if CommandLine.arguments.contains("--bench-xray") { exit(MainActor.assumeIsolated { XRayBench.run() }) }
+if CommandLine.arguments.contains("--bench-pages") { exit(MainActor.assumeIsolated { RibsBench.run() }) }
 if CommandLine.arguments.contains("--bench-effects") { exit(MainActor.assumeIsolated { PreviewRenderer.bench() }) }
 if let i = CommandLine.arguments.firstIndex(of: "--render-previews") {
     let dir = CommandLine.arguments.count > i + 1 ? CommandLine.arguments[i + 1] : "previews"

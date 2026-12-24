@@ -11,7 +11,7 @@ struct CatalogPage: View {
     let player: NowPlayingBridge
     var bottomInset: CGFloat = 0
 
-    @State private var query = ""
+    @State private var query = AppMode.preview ? ProcessInfo.processInfo.environment["SQ_PREVIEW_QUERY"] ?? "" : ""
     @State private var filter: CatalogModel.SearchFilter = .tracks
     @State private var surprising = false
     @FocusState private var searchFocused: Bool
@@ -20,6 +20,25 @@ struct CatalogPage: View {
     private static let tasteColors: [UInt32] = [0xef5350, 0xf59e0b, 0xb44cf0, 0x6366f1, 0x22c55e]
 
     var body: some View {
+        Group {
+            if SQDesign.look == .ribs {
+                RibsCatalog(model: model, library: library, nav: nav, player: player, bottomInset: bottomInset, query: $query,
+                            filter: $filter, surprising: surprising, focused: $searchFocused, surprise: surprise)
+            } else { plain }
+        }
+        .onAppear {
+            model.loadIfNeeded()
+            library.loadIfNeeded()          // the taste block needs the sound fingerprint
+            model.setFingerprint(library.fingerprint)
+        }
+        .onChange(of: library.fingerprint) { _, fp in model.setFingerprint(fp) }
+        // (@Published sends before the value is stored, hence the async hop)
+        .onReceive(nav.$catalogSearchTick.dropFirst()) { _ in focusSearch() }
+        .onReceive(nav.$catalogQuery.dropFirst()) { _ in DispatchQueue.main.async { runTopBarQuery() } }
+        .onAppear { runTopBarQuery() }
+    }
+
+    private var plain: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 hero
@@ -39,16 +58,6 @@ struct CatalogPage: View {
             .frame(maxWidth: 1180, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .onAppear {
-            model.loadIfNeeded()
-            library.loadIfNeeded()          // the taste block needs the sound fingerprint
-            model.setFingerprint(library.fingerprint)
-        }
-        .onChange(of: library.fingerprint) { _, fp in model.setFingerprint(fp) }
-        // (@Published sends before the value is stored, hence the async hop)
-        .onReceive(nav.$catalogSearchTick.dropFirst()) { _ in focusSearch() }
-        .onReceive(nav.$catalogQuery.dropFirst()) { _ in DispatchQueue.main.async { runTopBarQuery() } }
-        .onAppear { runTopBarQuery() }
     }
 
     /// Focus the search field now and once more after the page has faded in (a page opened just now).
@@ -73,7 +82,7 @@ struct CatalogPage: View {
     private var hero: some View {
         HStack(alignment: .center, spacing: 22) {
             VStack(alignment: .leading, spacing: 8) {
-                switch SQDesign.preset {
+                switch SQDesign.look {
                 case .gothic:
                     Text("+ DISCOVER · ОТКРЫВАЙ НОВОЕ").font(.custom("Menlo", size: 11)).tracking(2).foregroundStyle(Palette.textMuted)
                     Text("Catalog").font(.sqTitle(42)).foregroundStyle(Palette.textPrimary)
@@ -82,6 +91,8 @@ struct CatalogPage: View {
                     Text("каталог").font(.sqTitle(40)).foregroundStyle(Palette.textPrimary)
                 case .y2k, .glitch:
                     PresetKicker("Открывай новое")
+                    PageTitle(text: "Каталог", size: 40)
+                case .ribs:
                     PageTitle(text: "Каталог", size: 40)
                 case .classic:
                     Text("ОТКРЫВАЙ НОВОЕ").font(.sq(12, .semibold)).tracking(2).foregroundStyle(Palette.textSecondary)
@@ -114,14 +125,15 @@ struct CatalogPage: View {
         case .ready:
             VStack(alignment: .leading, spacing: 10) {
                 // Real numbers from the site's answer, nothing invented.
-                Text("\(model.sections.count) ПОДБОРОК · \(model.charts.count) ЖАНРОВЫХ ЧАРТОВ")
-                    .font(.custom("Menlo", size: 11.5)).tracking(1.2).foregroundStyle(Palette.textMuted)
+                Text(SQDesign.look == .ribs ? "Подборок: \(model.sections.count), жанровых чартов: \(model.charts.count)"
+                     : "\(model.sections.count) ПОДБОРОК · \(model.charts.count) ЖАНРОВЫХ ЧАРТОВ")
+                    .font(.sqMono(11.5)).tracking(1.2).foregroundStyle(Palette.textMuted)
                 if model.refreshing || model.shownFrom != nil {
                     SyncPill(refreshing: model.refreshing, shownFrom: model.shownFrom, error: model.refreshError)
                 }
             }
         case .failed(let message):
-            Text(message).font(.sq(13)).foregroundStyle(Color(hex: 0xfca5a5))
+            Text(message).font(.sq(13)).foregroundStyle(Palette.alarm)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -141,11 +153,11 @@ struct CatalogPage: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Palette.textMuted)
-                TextField("", text: $query, prompt: Text(SQDesign.preset == .gothic ? "НАЗВАНИЕ ИЛИ АРТИСТ ▸" : "Поиск по названию или артисту")
+                TextField("", text: $query, prompt: Text(SQDesign.look == .gothic ? "НАЗВАНИЕ ИЛИ АРТИСТ ▸" : "Поиск по названию или артисту")
                     .foregroundColor(Palette.textMuted))
                     .focused($searchFocused)
                     .textFieldStyle(.plain)
-                    .font(SQDesign.preset == .gothic ? .custom("Menlo", size: 14) : (SQDesign.preset == .cute ? .sqLabel(16, .regular) : .sq(15)))
+                    .font(SQDesign.look == .gothic ? .custom("Menlo", size: 14) : (SQDesign.look == .cute ? .sqLabel(16, .regular) : .sq(15)))
                     .foregroundStyle(Palette.textPrimary)
                     .onSubmit { model.search(query, filter: filter) }
                 if !query.isEmpty {
@@ -156,7 +168,7 @@ struct CatalogPage: View {
                 }
             }
             .padding(.horizontal, 18).frame(height: 50)
-            .presetPanel(radius: 25, opacity: SQDesign.preset == .classic ? 0.5 : 0.9, corners: false)
+            .presetPanel(radius: 25, opacity: SQDesign.look == .classic ? 0.5 : 0.9, corners: false)
 
             PresetTabs(tabs: CatalogModel.SearchFilter.allCases.map { ($0, $0.rawValue, nil) },
                        selection: Binding(get: { filter }, set: { f in
@@ -174,7 +186,7 @@ struct CatalogPage: View {
         case .loading:
             HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Ищу…").foregroundStyle(Palette.textSecondary) }
         case .failed(let m):
-            Text(m).font(.sq(13)).foregroundStyle(Color(hex: 0xfca5a5))
+            Text(m).font(.sq(13)).foregroundStyle(Palette.alarm)
         case .tracks(let list):
             if list.isEmpty { nothingFound } else {
                 grid { ForEach(list) { t in TrackCard(track: t, accent: accent, size: 170) { play(t, in: list) } } }
@@ -206,13 +218,14 @@ struct CatalogPage: View {
         HStack(alignment: .center, spacing: 28) {
             HeroCover(url: Artwork.sized(p.artworkURL, "t500x500"), accent: accent).frame(width: 190, height: 190)
             VStack(alignment: .leading, spacing: 10) {
-                Text(p.isAlbum ? "АЛЬБОМ · ВИТРИНА" : "ПЛЕЙЛИСТ · ВИТРИНА").font(.custom("Menlo", size: 11.5)).tracking(1.6)
+                Text(SQDesign.look == .ribs ? (p.isAlbum ? "Альбом с витрины" : "Плейлист с витрины") : p.isAlbum ? "АЛЬБОМ · ВИТРИНА" : "ПЛЕЙЛИСТ · ВИТРИНА")
+                    .font(.sqMono(11.5)).tracking(SQDesign.look == .ribs ? 0 : 1.6)
                     .foregroundStyle(accent)
                 Text(p.title).font(.sqDisplay(30, .bold)).foregroundStyle(Palette.textPrimary).lineLimit(2)
                 if !p.subtitle.isEmpty {
                     Text(p.subtitle).font(.sq(15)).foregroundStyle(Palette.textSecondary).lineLimit(1)
                 }
-                Text(playlistMeta(p)).font(.custom("Menlo", size: 12)).foregroundStyle(Palette.textMuted)
+                Text(playlistMeta(p)).font(.sqMono(12)).foregroundStyle(Palette.textMuted)
                 HStack(spacing: 10) {
                     ActionButton(title: "Играть", symbol: "play.fill", accent: accent) { playPlaylist(PlaylistRef(p)) }
                     ActionButton(title: "Список треков", symbol: "list.bullet", filled: false, accent: accent) {
@@ -224,7 +237,7 @@ struct CatalogPage: View {
             Spacer()
         }
         .padding(26)
-        .presetPanel(radius: 30, opacity: SQDesign.preset == .classic ? 0.5 : 0.9)
+        .presetPanel(radius: 30, opacity: SQDesign.look == .classic ? 0.5 : 0.9)
     }
 
     private func playlistMeta(_ p: CatalogPlaylist) -> String {
@@ -253,7 +266,7 @@ struct CatalogPage: View {
                 Text("Для ваших жанров у SoundCloud нет чартов.").font(.sq(13)).foregroundStyle(Palette.textMuted)
             }
             ForEach(Array(model.taste.enumerated()), id: \.element.id) { i, row in
-                tasteRow(row, color: Palette.tone(Self.tasteColors[i % Self.tasteColors.count]))
+                tasteRow(row, color: Palette.bar(i, Self.tasteColors))
             }
             if !model.skippedGenres.isEmpty {
                 Text("Нет чарта на SoundCloud: \(model.skippedGenres.joined(separator: ", ")).")
@@ -273,10 +286,10 @@ struct CatalogPage: View {
                             .frame(width: max(8, g.size.width * CGFloat(row.genre.percent) / 100))
                     }
                 }
-                .frame(height: SQDesign.preset == .classic ? 8 : 10)
-                .clipShape(RoundedRectangle(cornerRadius: SQDesign.preset == .classic ? 4 : 0))
-                .overlay { if SQDesign.preset == .cute { Rectangle().stroke(Palette.ornament, lineWidth: 2) } }
-                Text("\(row.genre.percent)%").font(.custom("Menlo", size: 13)).foregroundStyle(Palette.textPrimary)
+                .frame(height: SQDesign.look == .classic ? 8 : 10)
+                .clipShape(RoundedRectangle(cornerRadius: SQDesign.look == .classic ? 4 : 0))
+                .overlay { if SQDesign.look == .cute { Rectangle().stroke(Palette.ornament, lineWidth: 2) } }
+                Text("\(row.genre.percent)%").font(.sqMono(13)).foregroundStyle(Palette.textPrimary)
                     .frame(width: 44, alignment: .trailing)
             }
             Text(row.related ? "Чарта «\(row.genre.name)» на SoundCloud нет, поэтому показан близкий: \(row.chart.genre ?? row.chart.title)"
@@ -339,22 +352,26 @@ struct CatalogPlaylistCard: View {
     @State private var hover = false
 
     var body: some View {
+        if SQDesign.look == .ribs { RibsPlaylistCard(item: item, size: size, onOpen: onOpen, onPlay: onPlay) } else { plain }
+    }
+
+    private var plain: some View {
         Button(action: onOpen) {
             VStack(alignment: .leading, spacing: 10) {
                 ZStack(alignment: .bottomTrailing) {
                     ArtworkView(url: Artwork.sized(item.artworkURL), radius: TrackCard.cardRadius)
                         .frame(width: size, height: size)
                         .overlay {
-                            switch SQDesign.preset {
+                            switch SQDesign.look {
                             case .gothic: Rectangle().stroke(Color(white: hover ? 1 : 0.3), lineWidth: 1)
                             case .cute: PixelRect(step: 5).stroke(Palette.ornament, lineWidth: 2)
                             case .y2k: RoundedRectangle(cornerRadius: TrackCard.cardRadius, style: .continuous)
                                 .stroke(Palette.ornament, lineWidth: hover ? 3 : 2)
                             case .glitch: Rectangle().stroke(Palette.defaultAccent.opacity(hover ? 1 : 0.3), lineWidth: 1)
-                            case .classic: EmptyView()
+                            case .ribs, .classic: EmptyView()
                             }
                         }
-                        .shadow(color: SQDesign.preset == .glitch ? Palette.accent2.opacity(hover ? 0.7 : 0.3) : .black.opacity(SQDesign.preset == .y2k ? 0.12 : 0.35), radius: 14, y: 8)
+                        .shadow(color: SQDesign.look == .glitch ? Palette.accent2.opacity(hover ? 0.7 : 0.3) : .black.opacity(SQDesign.look == .y2k || SQDesign.look == .ribs ? 0.12 : 0.35), radius: 14, y: 8)
                         .overlay(alignment: .topLeading) {
                             if item.isAlbum { Chip(text: "АЛЬБОМ", symbol: "opticaldisc").padding(10) }
                         }
@@ -391,11 +408,11 @@ struct ChartTile: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 ArtworkView(url: Artwork.sized(chart.artworkURL, "t200x200"), radius: TrackCard.cardRadius).frame(width: 40, height: 40)
-                Text(SQDesign.preset == .gothic ? (chart.genre ?? chart.title).uppercased() : (chart.genre ?? chart.title))
-                    .font(SQDesign.preset == .gothic ? .custom("Menlo", size: 12.5).weight(.bold) : (SQDesign.preset == .cute ? .sqLabel(15, .medium) : .sq(14, .semibold)))
-                    .foregroundStyle(SQDesign.preset == .gothic && open ? Color.black : Palette.textPrimary).lineLimit(1)
+                Text(SQDesign.look == .gothic ? (chart.genre ?? chart.title).uppercased() : (chart.genre ?? chart.title))
+                    .font(SQDesign.look == .gothic ? .custom("Menlo", size: 12.5).weight(.bold) : (SQDesign.look == .cute ? .sqLabel(15, .medium) : .sq(14, .semibold)))
+                    .foregroundStyle(SQDesign.look == .gothic && open ? Color.black : SQDesign.look == .ribs && open ? .white : Palette.textPrimary).lineLimit(1)
                 Spacer(minLength: 0)
-                if open { Image(systemName: "chevron.down").font(.sq(11, .bold)).foregroundStyle(SQDesign.preset == .gothic ? Color.black : Palette.textSecondary) }
+                if open { Image(systemName: "chevron.down").font(.sq(11, .bold)).foregroundStyle(SQDesign.look == .gothic ? Color.black : SQDesign.look == .ribs ? .white : Palette.textSecondary) }
             }
             .padding(8)
             .background(background)
@@ -406,7 +423,7 @@ struct ChartTile: View {
     }
 
     @ViewBuilder private var background: some View {
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .gothic:
             Rectangle().fill(open ? Color.white : Palette.ink.opacity(hover ? 0.08 : 0.03))
                 .overlay(Rectangle().stroke(Color(white: hover || open ? 0.8 : 0.25), lineWidth: 1))
@@ -420,6 +437,8 @@ struct ChartTile: View {
         case .glitch:
             Rectangle().fill(open ? accent.opacity(0.2) : Palette.ink.opacity(hover ? 0.08 : 0.03))
                 .overlay(Rectangle().stroke(open || hover ? accent : accent.opacity(0.3), lineWidth: 1))
+        case .ribs:
+            RoundedRectangle(cornerRadius: 3, style: .continuous).fill(open ? Color(hex: RibsColor.ink) : Palette.ornament.opacity(hover ? 0.12 : 0.06))
         case .classic:
             RoundedRectangle(cornerRadius: 16, style: .continuous).fill(open ? accent.opacity(0.35) : Palette.ink.opacity(hover ? 0.08 : 0.05))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(open ? accent.opacity(0.7) : Palette.ink.opacity(0.07), lineWidth: 1))

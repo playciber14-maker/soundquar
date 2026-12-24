@@ -80,6 +80,8 @@ final class CatalogModel: ObservableObject {
         state = .ready
     }
 
+    func showPreview(results r: SearchResults) { results = r }
+
     /// Stage 20: the covers the page shows are fetched and prepared in the background as soon as the data is
     /// there, so a first visit does not load them while the user scrolls (each cover arriving mid-scroll
     /// cost a layout pass: up to 41 frames over 25 ms on real data). The same sizes as the page asks for.

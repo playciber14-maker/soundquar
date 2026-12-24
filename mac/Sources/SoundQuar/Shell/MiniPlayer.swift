@@ -21,10 +21,10 @@ struct SleepButton: View {
         } label: {
             VStack(spacing: 2) {
                 Image(systemName: on ? "moon.fill" : "moon").font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(on ? (SQDesign.preset == .classic ? accent : Palette.defaultAccent)
+                    .foregroundStyle(on ? (SQDesign.look == .classic ? accent : Palette.defaultAccent)
                                         : (hover ? Palette.textPrimary : Palette.textMuted))
                 if let left = sleep.label {
-                    Text(left).font(.custom("Menlo", size: 9)).monospacedDigit().foregroundStyle(Palette.textSecondary)
+                    Text(left).font(.sqMono(9)).monospacedDigit().foregroundStyle(Palette.textSecondary)
                         .fixedSize()
                 }
             }
@@ -56,7 +56,7 @@ struct LikeButton: View {
     var body: some View {
         Button(action: action) {
             Group {
-                if SQDesign.preset == .cute && liked {
+                if SQDesign.look == .cute && liked {
                     PixelSprite(sprite: .stitchedHeart, pixel: 3)
                 } else {
                     Image(systemName: liked ? "heart.fill" : "heart").font(.sq(size, .semibold))
@@ -79,11 +79,30 @@ private struct TrackNames: View {
         VStack(alignment: alignment, spacing: 3) {
             Text(state.hasTrack ? state.title : "Ничего не играет").font(.sqDisplay(size, .semibold))
                 .foregroundStyle(Palette.textPrimary).lineLimit(1)
-            Text(SQDesign.preset == .gothic ? state.artist.uppercased() : state.artist)
-                .font(SQDesign.preset == .gothic ? .custom("Menlo", size: size * 0.74) : .sq(size * 0.83))
+            Text(SQDesign.look == .gothic ? state.artist.uppercased() : state.artist)
+                .font(SQDesign.look == .gothic ? .custom("Menlo", size: size * 0.74) : .sq(size * 0.83))
                 .foregroundStyle(Palette.textMuted).lineLimit(1)
         }
         .opacity(state.skipping ? 0.4 : 1)
+    }
+}
+
+/// The names in "На рёбрах": the title written in red pencil, one line that gets smaller, then is cut.
+private struct RibsNames: View {
+    let state: TrackState
+    let size: CGFloat, width: CGFloat
+    var alignment: HorizontalAlignment = .leading
+    var body: some View {
+        let title = state.hasTrack ? state.title : "Ничего не играет"
+        let hand = PencilTitle.hasLetters(title, "Marck Script"), face = hand ? "Marck Script" : "FiraSansCondensed-SemiBold", full = hand ? size : size * 0.72
+        let fit = min(full, max(full * 0.6, full * (width - 3) / max(1, PencilTitle.measure(title, face, full))))
+        VStack(alignment: alignment, spacing: 0) {
+            Text(title).font(.custom(face, size: fit)).kerning(-0.02 * fit).foregroundStyle(Palette.defaultAccent).lineLimit(1).frame(height: size * 1.15)
+            Text(state.artist).font(.sq(size * 0.42 + 1)).foregroundStyle(Palette.textSecondary).lineLimit(1)
+        }
+        .frame(maxWidth: width, alignment: alignment == .center ? .center : .leading)
+        .opacity(state.skipping ? 0.4 : 1)
+        .help(title)
     }
 }
 
@@ -201,10 +220,17 @@ struct MiniPlayerCard: View {
                     .keyboardShortcut(.cancelAction)
                     .help("Закрыть (Esc)")
             }
-            ArtworkView(url: Artwork.sized(s.artworkURL, "t500x500"), radius: SQDesign.preset == .gothic ? 1 : 18)
-                .frame(width: 248, height: 248)
-                .pulseGlow(accent, radius: 30)
-            TrackNames(state: s, size: 19, alignment: .center).frame(maxWidth: .infinity)
+            if SQDesign.look == .ribs, !XRayEngine.unavailable {
+                // the record on a lit pane, the title in pencil
+                RecordView(clock: player.clock, bars: ambience.bars, liked: s.liked, track: s.trackURL?.absoluteString ?? "")
+                    .frame(width: 264, height: 264).padding(8).frame(maxWidth: .infinity).background(Color(hex: RibsColor.lamp))
+                RibsNames(state: s, size: 34, width: 324, alignment: .center)
+            } else {
+                ArtworkView(url: Artwork.sized(s.artworkURL, "t500x500"), radius: SQDesign.look == .gothic ? 1 : SQDesign.look == .ribs ? 4 : 18)
+                    .frame(width: 248, height: 248)
+                    .pulseGlow(accent, radius: 30)
+                TrackNames(state: s, size: 19, alignment: .center).frame(maxWidth: .infinity)
+            }
             LayoutIsland { PlayerProgressRow(clock: player.clock, bars: ambience.bars, accent: accent) { player.seek(to: $0) } }
                 .frame(height: 30)
             HStack(spacing: 16) {
@@ -219,10 +245,10 @@ struct MiniPlayerCard: View {
         }
         .padding(.horizontal, 24).padding(.top, 16).padding(.bottom, 24)
         .frame(width: 372)
-        .presetPanel(radius: 30, opacity: SQDesign.preset == .classic ? 0.86 : 0.97)
+        .presetPanel(radius: 30, opacity: SQDesign.look == .classic ? 0.86 : 0.97)
         // the shadow of the panel's shape only: on the card itself every cover and letter would cast one too
-        .background(RoundedRectangle(cornerRadius: SQDesign.preset == .classic ? 30 : 12, style: .continuous).fill(Palette.surface)
-            .padding(6).shadow(color: .black.opacity(0.45), radius: 30, y: 14))
+        .background(RoundedRectangle(cornerRadius: SQDesign.look == .classic ? 30 : 12, style: .continuous).fill(Palette.surface)
+            .padding(6).shadow(color: Palette.shade(0.45), radius: 30, y: 14))
         .contentShape(Rectangle())
     }
 }
@@ -261,8 +287,14 @@ private struct MiniProgress: View {
         }
     }
     private func time(_ t: Double) -> some View {
-        Text(Clock.format(t)).font(.custom("Menlo", size: 9.5)).monospacedDigit().foregroundStyle(Palette.textMuted).fixedSize()
+        Text(Clock.format(t)).font(.sqMono(9.5)).monospacedDigit().foregroundStyle(Palette.textMuted).fixedSize()
     }
+}
+
+/// The song's place, alone (it changes every second).
+private struct MiniClock: View {
+    @ObservedObject var clock: PlaybackClock
+    var body: some View { Text(Clock.format(clock.position)).font(.sq(13, .semibold)).monospacedDigit().foregroundStyle(Palette.textPrimary).fixedSize() }
 }
 
 struct MiniPlayerWindowView: View {
@@ -273,9 +305,59 @@ struct MiniPlayerWindowView: View {
     @State private var over = false
 
     var body: some View {
+        Group { if SQDesign.look == .ribs, !XRayEngine.unavailable { ribs } else { standard } }
+            .background(PointerWatch { over = $0 })
+            .environment(\.playingArtwork, ambience.playingArtwork)
+            .preferredColorScheme(SQDesign.tokens.light ? .light : .dark)
+            .id(theme.preset)                             // a new preset re-creates everything, as in the main window
+    }
+
+    /// "На рёбрах": the record on its lit pane, the names and the buttons on the rail, the spine along the bottom.
+    private var ribs: some View {
         let s = player.state, accent = theme.effectiveAccent
-        HStack(spacing: 12) {
-            ArtworkView(url: Artwork.sized(s.artworkURL, "t200x200"), radius: SQDesign.preset == .gothic ? 1 : 10)
+        return HStack(spacing: 0) {
+            RecordView(clock: player.clock, bars: ambience.bars, liked: s.liked, track: s.trackURL?.absoluteString ?? "")
+                .frame(width: 104, height: 104)
+                .frame(width: 114, height: MiniPlayer.size.height - 4).background(Color(hex: RibsColor.lamp))
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { mini.backToMain() }
+                .help("Двойной клик: открыть SoundQuar")
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top, spacing: 2) {
+                    RibsNames(state: s, size: 25, width: over || AppMode.preview ? 164 : 206).frame(maxWidth: .infinity, alignment: .leading)
+                    if over || AppMode.preview {
+                        corner("macwindow", "Вернуться в SoundQuar") { mini.backToMain() }
+                        corner("xmark", "Закрыть") { mini.closeWindow() }
+                    }
+                }
+                HStack(spacing: 2) {
+                    IconControl(symbol: "backward.fill", size: 12) { player.send(.previous) }
+                    PlayButton(playing: s.playing, accent: accent) { player.send(.toggle) }
+                        .scaleEffect(0.64).frame(width: 32, height: 30)
+                    IconControl(symbol: "forward.fill", size: 12) { player.send(.next) }
+                    LikeButton(liked: s.liked, accent: accent, size: 13) { player.toggleLike() }
+                        .disabled(!s.canLike).opacity(s.canLike ? 1 : 0.35)
+                    SleepButton(sleep: player.sleep, canEndWithTrack: s.hasTrack && s.duration > 0, accent: accent)
+                    Spacer(minLength: 0)
+                    MiniClock(clock: player.clock)
+                }
+                .disabled(!s.hasTrack)
+                .frame(height: 32)
+                SpineSeekBar(clock: player.clock, bars: ambience.bars) { player.seek(to: $0) }.frame(height: 25)
+            }
+            .padding(.leading, 9).padding(.trailing, 10).padding(.top, 2).padding(.bottom, 5)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(hex: RibsColor.rail))
+        }
+        .frame(width: MiniPlayer.size.width - 4, height: MiniPlayer.size.height - 4)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Palette.divider, lineWidth: 1).allowsHitTesting(false))
+        .padding(2)
+    }
+
+    private var standard: some View {
+        let s = player.state, accent = theme.effectiveAccent
+        return HStack(spacing: 12) {
+            ArtworkView(url: Artwork.sized(s.artworkURL, "t200x200"), radius: SQDesign.look == .gothic ? 1 : SQDesign.look == .ribs ? 4 : 10)
                 .frame(width: 88, height: 88)
                 .onTapGesture(count: 2) { mini.backToMain() }
                 .help("Двойной клик: открыть SoundQuar")
@@ -306,10 +388,6 @@ struct MiniPlayerWindowView: View {
         .frame(width: MiniPlayer.size.width - 4, height: MiniPlayer.size.height - 4)
         .presetPanel(radius: 18, opacity: 0.97, corners: false)
         .padding(2)                                   // room for the outline
-        .background(PointerWatch { over = $0 })
-        .environment(\.playingArtwork, ambience.playingArtwork)
-        .preferredColorScheme(SQDesign.tokens.light ? .light : .dark)
-        .id(theme.preset)                             // a new preset re-creates everything, as in the main window
     }
 
     private func corner(_ symbol: String, _ help: String, _ action: @escaping () -> Void) -> some View {

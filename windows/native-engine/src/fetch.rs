@@ -18,7 +18,16 @@ pub struct HttpFetcher {
 impl HttpFetcher {
     /// Connect and read timeouts come from the policy (5 s and 20 s, as in SoundCloud-Desktop).
     pub fn new(policy: &RetryPolicy) -> HttpFetcher {
+        HttpFetcher::through(policy, None)
+    }
+    /// The same through the app's own go-between on this computer (site-access), listening on `port`.
+    pub fn through(policy: &RetryPolicy, port: Option<u16>) -> HttpFetcher {
+        let proxy = match port {
+            Some(p) => ureq::Proxy::new(&format!("http://127.0.0.1:{p}")).ok(),
+            None => ureq::Proxy::try_from_env(), // ureq's own default
+        };
         let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(proxy)
             .timeout_connect(Some(Duration::from_secs_f64(policy.connect_timeout)))
             .timeout_per_read(Some(Duration::from_secs_f64(policy.read_timeout)))
             .timeout_global(Some(Duration::from_secs_f64(policy.open_timeout.max(policy.read_timeout) * 2.0)))

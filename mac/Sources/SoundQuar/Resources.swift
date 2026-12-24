@@ -25,7 +25,8 @@ enum AppResources {
     }
 
     /// Fonts shipped with the app (Resources/fonts), available to this app only.
-    static let bundledFonts = ["fonts/UnifrakturMaguntia-Book.ttf", "fonts/PixelifySans.ttf"]
+    static let bundledFonts = ["fonts/UnifrakturMaguntia-Book.ttf", "fonts/PixelifySans.ttf",
+                               "fonts/MarckScript-Regular.ttf", "fonts/FiraSansCondensed-Regular.ttf", "fonts/FiraSansCondensed-SemiBold.ttf"]
 
     @discardableResult
     static func registerFonts() -> Int {

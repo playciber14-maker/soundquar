@@ -8,16 +8,21 @@ import { isSiteState } from '../player';
 import type { PlayDiag, Transport } from '../store';
 import type { EnginePort } from './engine';
 import { NativePlayback } from './playback';
+import { storedRepeat, type RepeatMode } from './queue';
+import type { Track } from '../models';
 
 export interface NativeOptions {
   crossfade?: () => number;                     // seconds of smooth transition between tracks, 0 = off; read while a track plays
   engine: EnginePort;
   api: () => Pick<ApiClient, 'json' | 'write'>;
   now?: () => number;
+  /** The sleep timer ends with the current track (see PlaybackDeps.stopAtEnd). */
+  stopAtEnd?: () => boolean;
 }
 
 /** The player calls only the own player answers; the site is never asked to play, seek, like or shuffle. */
-const PLAYER_CALLS = new Set(['playTracks', 'appendTracks', 'command', 'seekTo', 'setShuffle', 'resend', 'toggleLike', 'setVolume']);
+const PLAYER_CALLS = new Set(['playTracks', 'appendTracks', 'command', 'seekTo', 'setShuffle', 'resend', 'toggleLike', 'setVolume',
+  'setRepeat', 'enqueue', 'playQueued', 'removeQueued', 'moveQueued', 'clearUpcoming']);
 /** How often at most the site is told to pause when it keeps reporting that it plays. */
 const SITE_PAUSE_EVERY_MS = 2000;
 
@@ -26,6 +31,7 @@ export class NativeTransport implements Transport {
   private pb: NativePlayback | null = null;
   private volume = 0.6;
   private muted = false;
+  private repeat: RepeatMode = 'off';
   private lastSitePause = -Infinity;
   private offInner: () => void;
   private now: () => number;
@@ -77,8 +83,10 @@ export class NativeTransport implements Transport {
     if (!this.pb) {
       this.pb = new NativePlayback({
         api: this.opts.api(), crossfade: this.opts.crossfade, account: makeBackends(this.opts.api(), this.log), log: this.log, engine: this.opts.engine, emit: this.emit,
+        stopAtEnd: this.opts.stopAtEnd,
       });
       this.pb.setVolume(this.volume, this.muted);
+      this.pb.setRepeat(this.repeat);
     }
     return this.pb;
   }
@@ -105,6 +113,17 @@ export class NativeTransport implements Transport {
       case 'resend': pb?.republish(); break;
       case 'toggleLike': pb?.toggleLike(); break;
       case 'appendTracks': pb?.append((args?.[0] ?? []) as never[]); break;
+      case 'setRepeat': this.repeat = storedRepeat(args?.[0]); pb?.setRepeat(this.repeat); break;
+      case 'enqueue': {
+        const [t, next, shuffle] = (args ?? []) as [Track | undefined, boolean, boolean | undefined];
+        if (!t || typeof t.id !== 'number') break;
+        if (!pb?.enqueue(t, next === true)) this.playback().playTracks([t], t.id, shuffle === true);   // nothing plays: it starts
+        break;
+      }
+      case 'playQueued': pb?.playQueued(Number(args?.[0])); break;
+      case 'removeQueued': pb?.removeQueued(Number(args?.[0])); break;
+      case 'moveQueued': pb?.moveQueued(Number(args?.[0]), Number(args?.[1])); break;
+      case 'clearUpcoming': pb?.clearUpcoming(); break;
     }
     return Promise.resolve();
   }

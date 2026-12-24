@@ -105,6 +105,7 @@ final class LiveBackdropView: NSView {
         case .y2k: return NSColor(hex: 0x8ec5ff)
         case .glitch: return NSColor(hex: 0xb026ff)
         case .classic: return NSColor(hex: 0xb44cf0)
+        case .ribs, .black, .white, .gray: return nil
         case nil: return nil
         }
     }
@@ -124,6 +125,8 @@ final class LiveBackdropView: NSView {
         case .y2k: buildY2K()
         case .glitch: buildGlitch()
         case .classic: buildClassic()
+        case .ribs: break                                     // an even light table, nothing moves behind the page
+        case .black, .white, .gray: break                     // one flat colour
         }
         CATransaction.commit()
     }

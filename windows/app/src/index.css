@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "./presets.css";
 @import "./backdrop.css";
+@import "./ribs/ribs.css";
 
 /* «Классика»: the same values as the Mac version (Theme.swift, DesignTokens.classic). */
 @theme {
@@ -29,6 +30,9 @@
 /* Fonts that ship with the app (SIL OFL, the same files as the Mac version). */
 @font-face { font-family: "UnifrakturMaguntia"; src: url("/fonts/UnifrakturMaguntia-Book.ttf") format("truetype"); font-display: swap; }
 @font-face { font-family: "Pixelify Sans"; src: url("/fonts/PixelifySans.ttf") format("truetype"); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: "Fira Sans Condensed"; src: url("/fonts/FiraSansCondensed-Regular.ttf") format("truetype"); font-weight: 400 500; font-display: swap; }
+@font-face { font-family: "Fira Sans Condensed"; src: url("/fonts/FiraSansCondensed-SemiBold.ttf") format("truetype"); font-weight: 600 900; font-display: swap; }
+@font-face { font-family: "Marck Script"; src: url("/fonts/MarckScript-Regular.ttf") format("truetype"); font-display: swap; }
 html { font-size: calc(16px * var(--sq-body-scale, 1)); }
 
 html, body, #root { height: 100%; }

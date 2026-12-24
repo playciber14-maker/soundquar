@@ -5,7 +5,7 @@ import { ApiError, type ApiClient } from '../api';
 import type { Track } from '../models';
 import type { SiteState } from '../player';
 import type { EngineEvent, EnginePort } from './engine';
-import { PlayQueue } from './queue';
+import { PlayQueue, type QueueEntry, type RepeatMode } from './queue';
 import { errorCode, type Backends, type NativeLog } from './backends';
 import { StreamError, resolveStreamInfo, type Stream } from './stream';
 
@@ -51,7 +51,20 @@ export interface PlaybackDeps {
   log?: NativeLog;
   /** Seconds of smooth transition between tracks (a crossfade); 0 or missing = off. Read while a track plays, so a change counts at once. */
   crossfade?: () => number;
+  /** The sleep timer stops at the end of this track ("until the end of the track"): the track is not started again by repeat,
+   *  the next one is not faded in and is only loaded, paused. Read at the end of every track. */
+  stopAtEnd?: () => boolean;
 }
+
+/** What the queue screen shows (sent as `{ queue }` whenever the queue changes, not on every position report). */
+export interface QueueSnapshot {
+  current: QueueEntry<Track> | null;
+  upcoming: QueueEntry<Track>[];
+  repeat: RepeatMode;
+  /** After the list similar tracks follow (the account can find them). */
+  continues: boolean;
+}
+export const EMPTY_QUEUE: QueueSnapshot = { current: null, upcoming: [], repeat: 'off', continues: false };
 
 /** Errors for which asking again cannot help: the track is closed, a preview, in another format, or there is no sound device. */
 export function isHopeless(e: unknown): boolean {
@@ -73,6 +86,8 @@ export class NativePlayback {
   private recoveries = 0;
   private ahead: { id: number; at: number; stream: Stream | null } | null = null;   // the next track's stream
   private skips = 0;                            // tracks skipped in a row (could not be played)
+  private failedIds = new Set<number>();        // tracks that could not be played in this run of skips (repeat must not go round them forever)
+  private sentStamp = -1;                       // the queue the screen was last told about
   private heardId: number | null = null;        // the track that has really made sound (a 403 after that is an expired address)
   private previewNoticed: number | null = null; // the track the "Go+ preview" message was shown for
   private usedAhead = false;                    // the stream now loading came from `ahead`
@@ -112,8 +127,56 @@ export class NativePlayback {
     this.active = true;
     this.recoveries = 0;
     this.skips = 0;
+    this.failedIds.clear();
     this.reportStart = true;
     this.begin(t, 0, true);
+  }
+
+  // ---- repeat and the queue screen (0.9.1) --------------------------------------------------------
+  setRepeat(m: RepeatMode) {
+    if (this.queue.repeatMode === m) return;
+    this.queue.setRepeat(m);
+    this.ahead = null;                          // the next track may be another one now
+    if (this.active) { this.prepareNext(); this.queueChanged(); }
+  }
+  get repeatMode(): RepeatMode { return this.queue.repeatMode; }
+
+  /** "Play next" / "Add to queue". False when nothing plays (the caller starts the track instead). */
+  enqueue(t: Track, next: boolean): boolean {
+    if (!this.active || !this.queue.insert(t, next)) return false;
+    this.queueChanged();
+    return true;
+  }
+
+  /** A click on a place in the queue screen: that track plays now (the current place is left alone). */
+  playQueued(key: number) {
+    if (!this.active || key === this.queue.currentEntry?.key) return;
+    const t = this.queue.jumpToEntry(key);
+    if (!t) return;
+    this.recoveries = 0;
+    this.skips = 0;
+    this.failedIds.clear();
+    this.begin(t, 0, true);
+  }
+
+  removeQueued(key: number) { if (this.active && this.queue.remove(key)) this.queueChanged(); }
+  moveQueued(from: number, to: number) { if (this.active && this.queue.move(from, to)) this.queueChanged(); }
+  /** "Clear next": after the current track nothing of this list plays (repeat of the list plays what has played). */
+  clearUpcoming() {
+    if (!this.active) return;
+    this.queue.clearUpcoming();
+    this.queueChanged();
+  }
+
+  /** The queue screen is told when the queue changed since the last time. */
+  private queueChanged() {
+    if (this.queue.stamp === this.sentStamp) return;
+    this.sentStamp = this.queue.stamp;
+    this.d.emit({ queue: this.snapshot() });
+  }
+  snapshot(): QueueSnapshot {
+    if (!this.active) return EMPTY_QUEUE;
+    return { current: this.queue.currentEntry, upcoming: this.queue.upcomingEntries, repeat: this.queue.repeatMode, continues: !!this.d.account?.more };
   }
 
   command(name: string) {
@@ -134,7 +197,8 @@ export class NativePlayback {
 
   setShuffle(on: boolean) {
     this.queue.setShuffle(on);
-    if (this.active) this.publish();
+    this.ahead = null;                          // the next track may be another one now
+    if (this.active) { this.prepareNext(); this.publish(); }
   }
 
   seekFraction(f: number) {
@@ -157,7 +221,7 @@ export class NativePlayback {
     if (!this.track) return;
     this.cancelMore();
     if (this.status === 'ended') { this.begin(this.track, 0, true); return; }
-    if (this.status === 'failed') { this.recoveries = 0; this.skips = 0; this.begin(this.track, this.position, true); return; }     // stopped after a failure: try again
+    if (this.status === 'failed') { this.recoveries = 0; this.skips = 0; this.failedIds.clear(); this.begin(this.track, this.position, true); return; }     // stopped after a failure: try again
     if (this.pausedAt !== null && this.now() - this.pausedAt > STALE_AFTER_MS) {      // the address may be dead: a new one, same place
       this.recoveries = 0;
       this.begin(this.track, this.position, true);
@@ -202,12 +266,13 @@ export class NativePlayback {
   }
 
   // ---- one try to play a track ----------------------------------------------------------------------
-  private begin(track: Track, startAt: number, autoplay: boolean, fade?: { stream: Stream; seconds: number }) {
+  private begin(track: Track, startAt: number, autoplay: boolean, fade?: { stream: Stream; seconds: number }, keepReport = false) {
     const g = ++this.gen;
     if (this.track?.id !== track.id) this.heardId = null;
     this.cancelMore();
+    const same = this.track?.id === track.id;
     this.track = track;
-    this.reported = null;
+    if (!(keepReport && same)) this.reported = null;
     this.liked = false;
     this.wantPlaying = autoplay;
     this.pausedAt = autoplay ? null : this.now();
@@ -264,9 +329,12 @@ export class NativePlayback {
     this.log('engine_skip', reason, attempt);
     if (isDeviceError(reason)) { this.halt(NOTICE_NO_DEVICE); return; }
     this.skips++;
+    this.failedIds.add(t.id);
     const what = `Не удалось сыграть «${t.title || 'без названия'}»: ${skipReason(reason)}.`;
-    if (this.skips >= MAX_SKIPS) { this.halt(NOTICE_TOO_MANY); return; }
-    const n = this.queue.next();
+    if (this.skips >= MAX_SKIPS) { this.failedIds.clear(); this.halt(NOTICE_TOO_MANY); return; }
+    // repeat can bring back a track that has just failed: then the player stops instead of going round
+    const peek = this.queue.peekNext();
+    const n = peek && !this.failedIds.has(peek.id) ? this.queue.next() : null;
     if (!n) { this.halt(what); return; }
     this.d.emit({ notice: `${what} Включаю следующий.` });
     this.recoveries = 0;
@@ -294,9 +362,12 @@ export class NativePlayback {
     this.cancelMore();
     this.active = false;
     this.ahead = null;
+    this.failedIds.clear();
     this.clearTimers();
     this.status = 'idle';
     void this.d.engine.stop().catch(() => undefined);
+    this.sentStamp = -1;
+    this.d.emit({ queue: EMPTY_QUEUE });
   }
 
   /** A try broke: load the same track again from where it stood, up to MAX_RECOVERIES times in a row; then the track is skipped.
@@ -306,14 +377,14 @@ export class NativePlayback {
     const at = `${reason} position=${Math.round(this.position)}s`;
     if (this.usedAhead) {                       // the address got in advance may be dead: a new one, not counted against the track
       this.log('engine_retry', `ahead ${at}`, 1);
-      this.begin(this.track, this.position, this.wantPlaying);
+      this.begin(this.track, this.position, this.wantPlaying, undefined, true);
       return;
     }
     const expired = permanent && this.heardId === this.track.id && /http_40[34]/.test(reason);
     if ((permanent && !expired) || this.recoveries >= MAX_RECOVERIES) { this.skip(at, this.recoveries + 1); return; }
     this.recoveries++;
     this.log('engine_retry', at, this.recoveries);
-    this.begin(this.track, this.position, this.wantPlaying);
+    this.begin(this.track, this.position, this.wantPlaying, undefined, true);    // the same listening: not reported again
   }
 
   private clearTimers() {
@@ -346,6 +417,7 @@ export class NativePlayback {
       if (e.position - this.recoveryBase > RECOVERY_RESET_S) this.recoveries = 0;
       this.heardId = this.track.id;
       this.skips = 0;
+      this.failedIds.clear();
       this.prepareNext();
       this.maybeCrossfade();
       if (this.reported !== this.track.id) { this.reported = this.track.id; this.d.account?.report(this.track); }
@@ -357,8 +429,9 @@ export class NativePlayback {
 
   /** While a track plays, gets the address of the one after it. A failure is silent: the normal way is still there. */
   private prepareNext() {
-    const n = this.queue.upcoming[0];
-    if (!n || (this.ahead?.id === n.id && this.now() - this.ahead.at < AHEAD_TTL_MS)) return;
+    const n = this.queue.peekAdvance();
+    // repeat of one track starts it again in place: no new address
+    if (!n || n.id === this.track?.id || (this.ahead?.id === n.id && this.now() - this.ahead.at < AHEAD_TTL_MS)) return;
     const entry: NonNullable<NativePlayback['ahead']> = { id: n.id, at: this.now(), stream: null };
     this.ahead = entry;
     void resolveStreamInfo(this.d.api, n.id, false).then((s) => { entry.stream = s; }, () => undefined);
@@ -368,7 +441,9 @@ export class NativePlayback {
    *  maybeCrossfade, without the address check: that one is fetched in the background); 0 when the track simply ends. */
   crossfadeLead(): number {
     const seconds = this.d.crossfade?.() ?? 0;
-    if (!(seconds >= 0.5) || !this.track || !this.queue.upcoming[0] || this.duration < seconds * 2 + CROSSFADE_LEAD_S) return 0;
+    if (!(seconds >= 0.5) || !this.track || this.duration < seconds * 2 + CROSSFADE_LEAD_S || this.d.stopAtEnd?.()) return 0;
+    const n = this.queue.peekAdvance();
+    if (!n || n.id === this.track.id) return 0;          // repeat of one track (or a round of one): it just ends and starts again
     return seconds + CROSSFADE_LEAD_S;
   }
 
@@ -378,10 +453,13 @@ export class NativePlayback {
     if (!(seconds >= 0.5) || !this.wantPlaying || !this.track || this.duration < seconds * 2 + CROSSFADE_LEAD_S) return;
     const left = this.duration - this.position;
     if (left > seconds + CROSSFADE_LEAD_S || left < CROSSFADE_LAST_S) return;
-    const n = this.queue.upcoming[0], a = this.ahead;
-    if (!n || !a || a.id !== n.id || !a.stream || this.now() - a.at >= AHEAD_TTL_MS) return;       // without the address ready, the track just ends
-    const next = this.queue.next();
-    if (!next) return;
+    if (this.d.stopAtEnd?.()) return;          // the sleep timer stops at the end of this track: nothing is faded in
+    const n = this.queue.peekAdvance(), a = this.ahead;
+    if (!n || n.id === this.track.id) return;  // repeat of one track: no crossfade into itself, it starts again at the end
+    if (!a || a.id !== n.id || !a.stream || this.now() - a.at >= AHEAD_TTL_MS) return;       // without the address ready, the track just ends
+    const adv = this.queue.advance();
+    if (adv.kind !== 'track' || adv.track.id !== n.id) return;
+    const next = adv.track;
     this.ahead = null;
     this.recoveries = 0;
     this.begin(next, 0, true, { stream: a.stream, seconds });
@@ -395,17 +473,37 @@ export class NativePlayback {
   }
 
   private ended() {
-    const n = this.queue.next();
-    if (n) { this.recoveries = 0; this.begin(n, 0, true); return; }
+    const hold = this.d.stopAtEnd?.() ?? false;          // the sleep timer ends with this track: nothing starts
+    const a = this.queue.advance();
+    if (a.kind === 'again' && !hold) { this.again(); return; }
+    if (a.kind === 'track') { this.recoveries = 0; this.begin(a.track, 0, !hold); this.queueChanged(); return; }
     this.wantPlaying = false;
     this.position = this.duration;
     this.publish();
-    if (this.track) this.continueAfterEnd(this.track);
+    if (!hold && this.queue.repeatMode === 'off' && this.track) this.continueAfterEnd(this.track);
+  }
+
+  /** Repeat: the track that just ended plays again from the start, in place (the engine plays an ended stream from the start:
+   *  no new address, no new play report, no fade into itself). */
+  private again() {
+    if (!this.track) return;
+    this.clearTimers();
+    this.timing = null;
+    this.recoveries = 0;
+    this.recoveryBase = 0;
+    this.position = 0;
+    this.wantPlaying = true;
+    this.pausedAt = null;
+    this.status = 'buffering';
+    const g = this.gen;
+    this.startTimer = setTimeout(() => { if (g === this.gen) this.failed(false, 'start_timeout'); }, START_TIMEOUT_MS);
+    void this.d.engine.play().catch(() => undefined);
+    this.publish();
   }
 
   // ---- more tracks, likes --------------------------------------------------------------------------------
   /** More tracks for the end of the queue (the rest of a playlist that is still loading). Nothing plays twice. */
-  append(list: Track[]) { if (this.active) this.queue.append(list); }
+  append(list: Track[]) { if (this.active && this.queue.append(list) > 0) this.queueChanged(); }
 
   private cancelMore() { this.moreGen++; this.moreLoading = false; }
 
@@ -419,7 +517,8 @@ export class NativePlayback {
     void more(last).then((got) => {
       if (!this.active || gen !== this.moreGen) return;
       this.moreLoading = false;
-      this.queue.append(got);
+      this.queue.appendRelated(got);
+      this.queueChanged();
       const n = this.queue.next();
       if (n) { this.recoveries = 0; this.begin(n, 0, true); }
     }, () => { if (gen === this.moreGen) this.moreLoading = false; });
@@ -466,5 +565,6 @@ export class NativePlayback {
       liked: this.liked, canLike: !!this.d.account?.likes, shuffle: this.queue.shuffle, canShuffle: true,
     };
     this.d.emit(s);
+    this.queueChanged();
   }
 }

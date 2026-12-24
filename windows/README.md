@@ -8,10 +8,10 @@
 Windows SDK и CRT скачивает cargo-xwin в `~/Library/Caches/cargo-xwin` (лицензию Microsoft нужно принять самому при первой сборке).
 
 ```bash
-export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8   # без этого makensis 3.13 падает с std::bad_alloc
-export PATH="$HOME/.cargo/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH"
-npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
+./scripts/build-win.sh
 ```
+
+Скрипт сам ставит язык (без `LANG=en_US.UTF-8` makensis 3.13 падает с std::bad_alloc) и пути, убирает из программы имя пользователя этого компьютера и проверяет, что его там нет.
 
 Установщик: `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`.
 
@@ -27,7 +27,7 @@ npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
 - Logic without a window: `app/src/lib/player.ts`, `store.ts` (optimistic Play/Pause with rollback, volume, shuffle off by default, start by address). `mock.ts` is a pretend site for browser previews (`?page=settings`, `?paused`, `?liked`).
 - `src-tauri/hooks/bridge.js` and `volume-hook.js` are ported from the Mac app (messages go through `sq_post`).
 - `src-tauri/src/rules.rs`: the whitelist of commands (`site_call`) and the real-click permission (clicks only just after a command that needs one). `cargo test --lib` in `src-tauri`.
-- Build: `npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc` (with `LANG=en_US.UTF-8`, see above).
+- Build: `./scripts/build-win.sh`, see above.
 - The W0 check page is kept: Settings → «Диагностика» (`app/public/diag.html`).
 
 ## W2 (0.2.0): Library, History, data layer
@@ -50,7 +50,7 @@ npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
 - Start screen: in `app/index.html`; window background in `tauri.conf.json`.
 
 ## W6 (0.6.0): the Mac look, for Windows
-- **Five styles** (Готика by default, Creepy cute, Y2K, Glitchcore, Классика): `app/src/lib/design.ts` (tokens, same values as the Mac `Theme.swift`), `presets.css`, `ui/ornaments.tsx`, `ui/art.tsx`. Effects level «Полные / Спокойные / Выкл.».
+- **Styles** (Готика by default, Creepy cute, Y2K, Glitchcore, Классика; more since 0.10.0 and 0.12.0, see below): `app/src/lib/design.ts` (tokens, same values as the Mac `Theme.swift`), `presets.css`, `ui/ornaments.tsx`, `ui/art.tsx`. Effects level «Полные / Спокойные / Выкл.».
 - **Live background**: `ui/LiveBackdrop.tsx`, `backdrop.css`, `lib/backdrop.ts` (CSS animations, pulse to the wave, pauses when the window is hidden).
 - **Shell like on Mac**: icon rail (72 px), search in the top bar (Ctrl K), floating player bar, History as a timeline, start video (`app/public/splash`), shortcuts (`ui/useShortcuts.ts`), own title bar (`ui/TitleBar.tsx`).
 - **Discord status**: `src-tauri/src/discord.rs` (named pipe `\\.\pipe\discord-ipc-N`), card in Settings (one switch). SoundQuar's own Application ID is built in (`app/src/lib/discord.ts`, since 0.8.1); an ID saved by an older version still wins.
@@ -71,3 +71,24 @@ npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
 - **Выпуск**: `scripts/make-update.sh <версия> <notes.md> <latest.json>` подписывает `SoundQuar_X.Y.Z_x64-setup.exe` ключом `~/.soundquar-signing/windows-updater.key` (вне проекта; не коммитить, не печатать), проверяет подпись так же, как приложение, и дописывает `windows-x86_64` в общий `latest.json` (Mac-часть: `soundcloud-mac/scripts/make-update.sh`). `scripts/update-manifest.py` (тот же файл, что в Mac-проекте) собирает и проверяет манифест. Ничего не публикуется само.
 - **Тесты**: `cargo test` (`updater::tests`), `scripts/test-update.sh` (сквозной: временный ключ, локальный сервер, настоящий плагин: верная подпись; подменённый файл, чужой ключ, пустая подпись, подпись другой версии или без версии, обрыв загрузки — отказ; старая, та же, пре-релиз, нет файла для Windows — кнопки нет), `python3 scripts/test_update_manifest.py`, vitest `update.test.ts`, `version.test.ts`.
 - Версии до 0.8.1 включительно обновляться сами не умеют: 0.9.0 нужно поставить вручную. Превью кнопки в браузере: `?update`.
+
+## 0.9.1: queue and repeat
+- Queue screen (`app/src/ui/QueuePanel.tsx`): what plays next, drag to reorder, remove, "play next" and "to the queue" in the right-click menu of a track. Repeat: off, the whole list, one track.
+
+## 0.10.0: «На рёбрах»
+- An X-ray on a light table: bones as pictures (`app/public/ribs`), a spine instead of the waveform, own layout of every page (`app/src/ribs`), a New Year outfit from 1 December to 14 January (Settings → «Новогодний наряд»).
+
+## 0.11.0: access to SoundCloud from networks where it is closed
+- `site-access/`: a go-between on 127.0.0.1 (HTTP CONNECT, port 443 only). For SoundCloud's hosts: protected DNS and the first TLS message in pieces; everything else passes as it is. No servers of ours; traffic stays encrypted up to SoundCloud. `cargo test` (a pretend provider with four ways of reading the name), `cargo test -- --ignored --test-threads=2` (the same in front of the real site).
+- `src-tauri/src/access.rs`: "auto" starts nothing on an open network. A closed one is noticed in the background, the way that helps goes to `%APPDATA%\SoundQuar\access.txt`, the app restarts once and from then on starts with it; after three starts in an open network it is dropped. The last look: `%LOCALAPPDATA%\SoundQuar\Logs\access.txt`.
+- The windows get the go-between as the WebView2 flag `--proxy-server`, so all of them must have it (`browser_args` in `lib.rs`), and a change needs a restart. The main window is therefore made in `setup` (`"create": false` in `tauri.conf.json`).
+- The player uses it too (`HttpFetcher::through`). Not covered: the update check, and the cover in Windows' own media panel, which Windows downloads by itself.
+- Interface: `app/src/lib/access.ts`; preview `?page=settings&access=helped&mode=auto`.
+
+## 0.11.1: the mini player hung the app
+- Since 0.8.0 `mini_open` was a plain command: on Windows it runs inside a WebView2 callback, where making another window waits for ever. The mini player came up empty and pause, close and the next track stopped working. `mini_open`, `mini_close`, `mini_back` are `async` now, the tray and the shortcut go through a thread of their own, and `mini::open` answers with an error on the main thread (`src-tauri/src/mini.rs`; tests check every command).
+- A sound device that does not answer within 5 seconds counts as missing instead of holding the app (`native-engine/src/sink.rs`).
+
+## 0.12.0: plain black, white and grey
+- Presets `black`, `white`, `gray` (`isPlain` in `app/src/lib/design.ts`): one flat colour for the whole window, greys only, no pattern, glow or moving background; covers keep their colours. They use the shapes of Классика (`shapeOf`), the differences are the `:root[data-plain]` rules at the end of `presets.css`; the site's look is in `app/src/themes/black.css`, `white.css`, `gray.css`.
+- Creepy cute: the sleep timer's menu was cut off at the edge of the player bar (the panel itself was clipped). The stepped outline is now drawn by two layers behind the content.

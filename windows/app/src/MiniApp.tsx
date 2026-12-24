@@ -1,11 +1,12 @@
 // The small window's page: no player of its own. The main window sends what plays ("mini-state"); the buttons send commands back
 // ("mini-command"), which the main window checks (lib/mini.ts). In a browser preview it shows invented data.
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { MotionConfig } from 'motion/react';
-import { RemotePlayer, type MiniSnapshot, type PlayerLike } from './lib/mini';
+import { RemotePlayer, parseMiniBars, type MiniBars, type MiniSnapshot, type PlayerLike } from './lib/mini';
 import { EMPTY_STATE } from './lib/player';
 import { PlayerStore } from './lib/store';
 import { mockTransport } from './lib/mock';
+import { previewWaveform } from './lib/preview';
 import { emitApp, inTauri, listenApp, miniBack, miniClose } from './lib/tauri';
 import { MiniWindowView } from './ui/MiniPlayer';
 
@@ -19,8 +20,12 @@ export function MiniApp() {
       return new PlayerStore(mockTransport({ playing: q.get('paused') === null, position: Number(q.get('pos') ?? 42), liked: q.get('liked') !== null }));
     }
     return new RemotePlayer((c) => { void emitApp('main', 'mini-command', c).catch(() => undefined); },
-      { track: emptyTrack, hasTrack: false, skipping: false, starting: false, notice: null, volume: 0.6, muted: false, shuffleWanted: false });
+      { track: emptyTrack, hasTrack: false, skipping: false, starting: false, notice: null, volume: 0.6, muted: false, shuffleWanted: false, repeatWanted: 'off', queueOpen: false });
   }, []);
+  const url = useSyncExternalStore(p.subscribeView, p.getView).track.url;
+  const [wave, setWave] = useState<MiniBars | null>(null);
+  const bars = useMemo(() => (inTauri() ? (wave?.url === url ? wave.bars : []) : previewWaveform(url.length)), [wave, url]);
+  useEffect(() => listenApp('mini-bars', (x) => { const b = parseMiniBars(x); if (b) setWave(b); }), []);
   useEffect(() => {
     if (!(p instanceof RemotePlayer)) return undefined;
     const off = listenApp('mini-state', (x) => { if (x && typeof x === 'object' && 'view' in x && 'clock' in x) p.receive(x as MiniSnapshot); });
@@ -33,7 +38,7 @@ export function MiniApp() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="h-full w-full">
-        <MiniWindowView s={p} onClose={() => void miniClose().catch(() => undefined)} onBack={() => void miniBack().catch(() => undefined)} />
+        <MiniWindowView s={p} bars={bars} onClose={() => void miniClose().catch(() => undefined)} onBack={() => void miniBack().catch(() => undefined)} />
       </div>
     </MotionConfig>
   );

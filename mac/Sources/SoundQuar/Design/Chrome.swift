@@ -30,7 +30,7 @@ struct PresetPanel: ViewModifier {
     var corners = true
 
     func body(content: Content) -> some View {
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .gothic:
             content
                 .background(Rectangle().fill(Color.black.opacity(opacity)))
@@ -60,12 +60,32 @@ struct PresetPanel: ViewModifier {
                 .overlay(shape.stroke(Palette.defaultAccent.opacity(0.55), lineWidth: 1))
                 .background(PanelShadow(shape: shape, fill: Palette.surface.opacity(max(opacity, 0.88)),
                                         color: Palette.accent2.opacity(0.35), radius: 14, y: 0))
-        case .classic:
-            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        case .ribs:
+            // a sheet of matte glass on the light table: flat, square, a thin aluminium edge
+            let shape = RoundedRectangle(cornerRadius: min(radius, 4), style: .continuous)
             content
-                .background(shape.fill(fill.opacity(opacity)).background(.ultraThinMaterial, in: shape))
-                .overlay(shape.stroke(Color.white.opacity(0.10), lineWidth: 1))
+                .background(shape.fill(fill.opacity(max(opacity, 0.94))))
+                .overlay(shape.stroke(Palette.divider.opacity(0.55), lineWidth: 1))
+        case .classic:
+            let shape = SoftRect(radius: radius)
+            if SQDesign.plain {
+                content.background(shape.fill(fill)).overlay(shape.stroke(Palette.divider, lineWidth: 1))
+            } else {
+                content
+                    .background(shape.fill(fill.opacity(opacity)).background(.ultraThinMaterial, in: shape))
+                    .overlay(shape.stroke(Color.white.opacity(0.10), lineWidth: 1))
+            }
         }
+    }
+}
+
+/// A rounded rectangle with smooth corners; when the corners meet (a capsule, a circle) they are plain arcs:
+/// the smooth ones cannot fit there and left thin straight lines beside the outline (2026-12-24).
+struct SoftRect: Shape {
+    var radius: CGFloat
+    func path(in rect: CGRect) -> Path {
+        let half = min(rect.width, rect.height) / 2
+        return RoundedRectangle(cornerRadius: min(radius, half), style: radius >= half - 0.5 ? .circular : .continuous).path(in: rect)
     }
 }
 
@@ -101,7 +121,7 @@ struct PresetHighlight: View {
     var round = false
 
     var body: some View {
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .gothic:
             Rectangle().fill(active || hover ? Color.white : .clear)
         case .cute:
@@ -120,18 +140,21 @@ struct PresetHighlight: View {
                 }
             }
             .shadow(color: active ? Palette.defaultAccent.opacity(0.4) : .clear, radius: 8)
+        case .ribs:
+            RoundedRectangle(cornerRadius: 3, style: .continuous).fill(active ? Color(hex: RibsColor.lamp) : Palette.ornament.opacity(hover ? 0.08 : 0))
         case .classic:
-            if round { Circle().fill(active ? accent.opacity(0.28) : (hover ? Color.white.opacity(0.08) : .clear)) }
+            let on = SQDesign.plain ? Palette.ink.opacity(0.12) : accent.opacity(0.28)
+            if round { Circle().fill(active ? on : (hover ? Palette.ink.opacity(0.08) : .clear)) }
             else { RoundedRectangle(cornerRadius: Palette.corner, style: .continuous)
-                    .fill(active ? accent.opacity(0.28) : (hover ? Color.white.opacity(0.06) : .clear)) }
+                    .fill(active ? on : (hover ? Palette.ink.opacity(0.06) : .clear)) }
         }
     }
 
     /// Foreground over the highlight: gothic inverts (black on white).
     static func foreground(active: Bool, hover: Bool) -> Color {
-        if SQDesign.preset == .gothic, active || hover { return .black }
-        if SQDesign.preset == .y2k, active { return .white }
-        if SQDesign.preset == .glitch, active { return Palette.defaultAccent }
+        if SQDesign.look == .gothic, active || hover { return .black }
+        if SQDesign.look == .y2k, active { return .white }
+        if SQDesign.look == .glitch, active { return Palette.defaultAccent }
         return active || hover ? Palette.textPrimary : Palette.textSecondary
     }
 }
@@ -142,7 +165,7 @@ struct BrandMark: View {
     var accent: Color
 
     var body: some View {
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .gothic:
             FleuryCross().fill(Color.white)
                 .frame(width: size * 0.78, height: size * 0.78)
@@ -165,10 +188,12 @@ struct BrandMark: View {
         case .glitch:
             HoodEyes().frame(width: size, height: size)
                 .shadow(color: Palette.accent2.opacity(0.8), radius: 6)
+        case .ribs:
+            RibRecord().frame(width: size, height: size)
         case .classic:
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(LinearGradient(colors: [accent, accent.opacity(0.55)], startPoint: .top, endPoint: .bottom))
+                    .fill(LinearGradient(colors: [accent, accent.opacity(SQDesign.plain ? 1 : 0.55)], startPoint: .top, endPoint: .bottom))
                 Image(systemName: "waveform").font(.sq(size * 0.44, .bold)).foregroundStyle(Palette.onAccent)
             }
             .frame(width: size, height: size)
@@ -186,7 +211,7 @@ struct PresetSectionTitle: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            switch SQDesign.preset {
+            switch SQDesign.look {
             case .gothic:
                 HStack(spacing: 10) {
                     Text("+ " + title.uppercased()).font(.custom("Menlo", size: 14).weight(.bold)).tracking(2)
@@ -218,6 +243,11 @@ struct PresetSectionTitle: View {
                     .fixedSize()
                     if let count { Text("[\(count)]").font(.sqLabel(12)).foregroundStyle(Palette.defaultAccent) }
                 }
+            case .ribs:
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(title).font(.sqDisplay(24, .semibold)).foregroundStyle(Palette.textPrimary)
+                    if let count { Text("\(count)").font(.sqMono(14)).foregroundStyle(Palette.textMuted) }
+                }
             case .classic:
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(title).font(.sqDisplay(28, .bold)).foregroundStyle(Palette.textPrimary)
@@ -226,7 +256,7 @@ struct PresetSectionTitle: View {
             }
             if let subtitle {
                 Text(subtitle)
-                    .font(SQDesign.preset == .gothic ? .sq(14) : .sq(14.5))
+                    .font(SQDesign.look == .gothic ? .sq(14) : .sq(14.5))
                     .foregroundStyle(Palette.textSecondary)
             }
         }
@@ -246,14 +276,14 @@ struct ActionButton: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 if let symbol { Image(systemName: symbol).font(.sq(14, .semibold)) }
-                Text(SQDesign.preset == .gothic ? title.uppercased() : title)
-                    .font(SQDesign.preset == .gothic ? .custom("Menlo", size: 13).weight(.bold) : .sqLabel(16, .semibold))
-                    .tracking(SQDesign.preset == .gothic ? 1.5 : 0)
+                Text(SQDesign.look == .gothic ? title.uppercased() : title)
+                    .font(SQDesign.look == .gothic ? .custom("Menlo", size: 13).weight(.bold) : .sqLabel(16, .semibold))
+                    .tracking(SQDesign.look == .gothic ? 1.5 : 0)
             }
             .foregroundStyle(foreground)
             .padding(.horizontal, 22).frame(height: 46)
             .background(background)
-            .offset(y: SQDesign.preset == .cute && hover ? -2 : 0)
+            .offset(y: SQDesign.look == .cute && hover ? -2 : 0)
             .animation(.easeOut(duration: 0.12), value: hover)
             .contentShape(Rectangle())
         }
@@ -262,17 +292,18 @@ struct ActionButton: View {
     }
 
     private var foreground: Color {
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .gothic: return (filled != hover) ? .black : .white
         case .cute: return Palette.textPrimary
         case .y2k: return filled ? .white : Palette.ornament
         case .glitch: return filled ? Palette.onAccent : Palette.defaultAccent
+        case .ribs: return filled ? .white : Palette.textPrimary
         case .classic: return filled ? Palette.onAccent : Palette.textPrimary
         }
     }
 
     @ViewBuilder private var background: some View {
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .y2k:
             if filled { AquaGloss(color: accent, pressed: hover) }
             else { Capsule().fill(Color.white.opacity(hover ? 1 : 0.8)).overlay(Capsule().stroke(Palette.ornament, lineWidth: 2)) }
@@ -286,6 +317,8 @@ struct ActionButton: View {
         case .cute:
             PixelRect(step: 4).fill(filled ? accent : Palette.surface)
                 .overlay(PixelRect(step: 4).stroke(Palette.ornament, lineWidth: 2))
+        case .ribs:
+            Rectangle().fill(filled ? Color(hex: hover ? 0x1d3a50 : RibsColor.ink) : Palette.ornament.opacity(hover ? 0.08 : 0))
         case .classic:
             Capsule().fill(filled ? accent.opacity(hover ? 1 : 0.9) : Palette.ink.opacity(hover ? 0.12 : 0.07))
         }
@@ -299,7 +332,7 @@ struct PresetTabs<Tab: Hashable>: View {
     var accent: Color
 
     var body: some View {
-        HStack(spacing: SQDesign.preset == .gothic || SQDesign.preset == .glitch ? 4 : 10) {
+        HStack(spacing: SQDesign.look == .gothic || SQDesign.look == .glitch ? 4 : 10) {
             ForEach(tabs, id: \.tab) { t in
                 TabButton(title: t.title, count: t.count, active: selection == t.tab, accent: accent) {
                     withAnimation(.easeOut(duration: 0.15)) { selection = t.tab }
@@ -319,7 +352,7 @@ struct PresetTabs<Tab: Hashable>: View {
         var body: some View {
             Button(action: action) {
                 HStack(spacing: 6) {
-                    switch SQDesign.preset {
+                    switch SQDesign.look {
                     case .gothic:
                         Text(active ? "[ \(title.uppercased()) ]" : title.uppercased())
                             .font(.custom("Menlo", size: 12.5).weight(.bold)).tracking(1.5)
@@ -329,11 +362,13 @@ struct PresetTabs<Tab: Hashable>: View {
                         Text(title).font(.sq(14, .bold))
                     case .glitch:
                         Text(title.uppercased()).font(.sqLabel(12.5, .bold)).tracking(1)
+                    case .ribs:
+                        Text(title).font(.sq(15, .semibold))
                     case .classic:
                         Text(title).font(.sq(14, .semibold))
                     }
                     if let count {
-                        Text("\(count)").font(.custom("Menlo", size: 11)).opacity(0.7)
+                        Text("\(count)").font(.sqMono(11)).opacity(0.7)
                     }
                 }
                 .foregroundStyle(foreground)
@@ -346,17 +381,18 @@ struct PresetTabs<Tab: Hashable>: View {
         }
 
         private var foreground: Color {
-            switch SQDesign.preset {
+            switch SQDesign.look {
             case .gothic: return active ? .black : (hover ? Palette.textPrimary : Palette.textSecondary)
             case .cute: return Palette.textPrimary
             case .y2k: return active ? .white : Palette.ornament
             case .glitch: return active ? Palette.onAccent : (hover ? Palette.defaultAccent : Palette.textSecondary)
-            case .classic: return active ? Palette.textPrimary : Palette.textSecondary
+            case .ribs: return active ? .white : (hover ? Palette.textPrimary : Palette.textSecondary)
+            case .classic: return active ? (SQDesign.plain ? Palette.onAccent : Palette.textPrimary) : Palette.textSecondary
             }
         }
 
         @ViewBuilder private var background: some View {
-            switch SQDesign.preset {
+            switch SQDesign.look {
             case .gothic:
                 Rectangle().fill(active ? Color.white : .clear)
                     .overlay(Rectangle().stroke(Color(white: hover && !active ? 0.5 : 0.25), lineWidth: 1))
@@ -370,8 +406,10 @@ struct PresetTabs<Tab: Hashable>: View {
                 Rectangle().fill(active ? accent : (hover ? Palette.accent2.opacity(0.2) : .clear))
                     .overlay(Rectangle().stroke(active ? accent : Palette.defaultAccent.opacity(0.35), lineWidth: 1))
                     .shadow(color: active ? accent.opacity(0.5) : .clear, radius: 8)
+            case .ribs:
+                Rectangle().fill(active ? Color(hex: RibsColor.ink) : Palette.ornament.opacity(hover ? 0.12 : 0.06))
             case .classic:
-                Capsule().fill(active ? accent.opacity(0.32) : Palette.ink.opacity(hover ? 0.09 : 0.05))
+                Capsule().fill(active ? accent.opacity(SQDesign.plain ? 1 : 0.32) : Palette.ink.opacity(hover ? 0.09 : 0.05))
             }
         }
     }
@@ -383,7 +421,7 @@ struct PresetAvatar: View {
     var size: CGFloat = 96
 
     var body: some View {
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .gothic:
             ArtworkView(url: url, radius: 1).frame(width: size, height: size)
                 .overlay(Rectangle().stroke(Color.white, lineWidth: 1))
@@ -405,6 +443,9 @@ struct PresetAvatar: View {
             ArtworkView(url: url, radius: 4).frame(width: size, height: size)
                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(Palette.defaultAccent, lineWidth: 1.5))
                 .shadow(color: Palette.accent2.opacity(0.8), radius: 12)
+        case .ribs:
+            ArtworkView(url: url, radius: 4).frame(width: size, height: size)
+                .overlay(alignment: .top) { FilmClip().offset(y: -8) }
         case .classic:
             ArtworkView(url: url, radius: size / 2).frame(width: size, height: size)
         }

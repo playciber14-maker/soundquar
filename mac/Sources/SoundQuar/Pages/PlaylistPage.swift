@@ -13,6 +13,12 @@ struct PlaylistPage: View {
     private var accent: Color { theme.effectiveAccent }
 
     var body: some View {
+        if SQDesign.look == .ribs {
+            RibsPlaylist(model: model, nav: nav, player: player, bottomInset: bottomInset, backTitle: backTitle, playRow: playRow, playAll: playAll)
+        } else { plain }
+    }
+
+    private var plain: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
@@ -53,7 +59,7 @@ struct PlaylistPage: View {
                 if let s = model.ref?.subtitle, !s.isEmpty {
                     Text(s).font(.sq(15, .medium)).foregroundStyle(Palette.textSecondary).lineLimit(1)
                 }
-                Text(meta).font(.custom("Menlo", size: 12)).foregroundStyle(Palette.textMuted)
+                Text(meta).font(.sqMono(12)).foregroundStyle(Palette.textMuted)
                 HStack(spacing: 10) {
                     ActionButton(title: "Играть", symbol: "play.fill", accent: accent) { playAll() }
                         .disabled(model.ref?.permalinkURL == nil)
@@ -70,10 +76,11 @@ struct PlaylistPage: View {
 
     @ViewBuilder private var kicker: some View {
         let t = model.ref?.kindTitle ?? "Плейлист"
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .gothic: Text("+ " + t.uppercased()).font(.custom("Menlo", size: 11)).tracking(2).foregroundStyle(Palette.textMuted)
         case .cute: Text(t.lowercased() + " <3").font(.sqLabel(13)).foregroundStyle(Palette.accent2)
         case .y2k, .glitch: PresetKicker(t)
+        case .ribs: Text(t).font(.sq(15, .semibold)).foregroundStyle(Palette.textSecondary)
         case .classic: Text(t.uppercased()).font(.sq(12, .semibold)).tracking(2).foregroundStyle(Palette.textMuted)
         }
     }
@@ -110,7 +117,7 @@ struct PlaylistPage: View {
             HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Загружаю треки…").foregroundStyle(Palette.textSecondary) }
         case .failed(let message):
             VStack(alignment: .leading, spacing: 10) {
-                Text(message).font(.sq(13)).foregroundStyle(Color(hex: 0xfca5a5))
+                Text(message).font(.sq(13)).foregroundStyle(Palette.alarm)
                 ActionButton(title: "Повторить", symbol: "arrow.clockwise", filled: false, accent: accent) { model.open(ref) }
             }
         case .ready:
@@ -142,14 +149,14 @@ struct PlaylistPage: View {
     private var searchField: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(Palette.textMuted)
-            TextField("", text: $model.query, prompt: Text(SQDesign.preset == .gothic ? "НАЙТИ В ПЛЕЙЛИСТЕ ▸" : "Найти в плейлисте")
+            TextField("", text: $model.query, prompt: Text(SQDesign.look == .gothic ? "НАЙТИ В ПЛЕЙЛИСТЕ ▸" : "Найти в плейлисте")
                 .foregroundColor(Palette.textMuted))
                 .focused($searchFocused)
                 .textFieldStyle(.plain)
-                .font(SQDesign.preset == .gothic ? .custom("Menlo", size: 14) : (SQDesign.preset == .cute ? .sqLabel(16, .regular) : .sq(15)))
+                .font(SQDesign.look == .gothic ? .custom("Menlo", size: 14) : (SQDesign.look == .cute ? .sqLabel(16, .regular) : .sq(15)))
                 .foregroundStyle(Palette.textPrimary)
             if !model.query.isEmpty {
-                Text("\(model.shown.count)").font(.custom("Menlo", size: 12)).foregroundStyle(Palette.textMuted)
+                Text("\(model.shown.count)").font(.sqMono(12)).foregroundStyle(Palette.textMuted)
                 Button { model.query = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.textMuted)
                 }
@@ -157,7 +164,7 @@ struct PlaylistPage: View {
             }
         }
         .padding(.horizontal, 18).frame(height: 46)
-        .presetPanel(radius: 23, opacity: SQDesign.preset == .classic ? 0.5 : 0.9, corners: false)
+        .presetPanel(radius: 23, opacity: SQDesign.look == .classic ? 0.5 : 0.9, corners: false)
         .frame(maxWidth: 520)
     }
 

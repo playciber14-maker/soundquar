@@ -3,6 +3,7 @@ import type { LibraryModel } from '../lib/library';
 import type { PlayerStore } from '../lib/store';
 import { volumePercent } from '../lib/player';
 import { PageHeading } from '../ui/PageHead';
+import { RibsSettings } from '../ribs/pages/Settings';
 import { PresetCard } from '../ui/PresetCard';
 import { useDesign } from '../ui/design';
 import { EFFECTS, PRESETS, PRESET_IDS, pageHead } from '../lib/design';
@@ -16,6 +17,7 @@ import { SITE_THEMES } from '../lib/sitestyle';
 import { loadApiLog, saveApiLog } from '../lib/apilog';
 import { customFile, siteStyleStore } from '../ui/SiteStyleSync';
 import type { UpdateModel } from '../lib/update';
+import { ACCESS_ABOUT, ACCESS_MODES, accessText, pendingText, type AccessModel } from '../lib/access';
 import { APP_VERSION } from '../lib/version';
 
 const SWATCHES = ['#b44cf0', '#ff5500', '#3b82f6', '#22c55e', '#ef4444', '#f59e0b', '#ec4899'];
@@ -48,8 +50,9 @@ const Btn = ({ onClick, children }: { onClick: () => void; children: React.React
   <button type="button" onClick={onClick} className="sq-btn sq-btn-ghost px-4 py-2 text-sm">{children}</button>
 );
 
-export function Settings({ store: s, library, updates }: { store: PlayerStore; library: LibraryModel; updates: UpdateModel }) {
+export function Settings({ store: s, library, updates, access, onClose }: { store: PlayerStore; library: LibraryModel; updates: UpdateModel; access: AccessModel; onClose: () => void }) {
   const upd = useSyncExternalStore(updates.subscribe, updates.getView);
+  const reach = useSyncExternalStore(access.subscribe, access.getView);
   const v = useSyncExternalStore(s.subscribeView, s.getView);
   const { preset, setPreset, effects, setEffects } = useDesign();
   const [cleared, setCleared] = useState(false);
@@ -72,13 +75,34 @@ export function Settings({ store: s, library, updates }: { store: PlayerStore; l
   const applyMini = (m: MiniSettings) => { setMini(m); saveMiniSettings(webStorage(), m); void miniConfig(m.onTop, m.hotkey).then(setHotkeyOk, () => setHotkeyOk(false)); };
   useEffect(() => { const m = loadMiniSettings(webStorage()); void miniConfig(m.onTop, m.hotkey).then(setHotkeyOk, () => undefined); }, []);
   const changeTray = () => { const on = !toTray; setToTray(on); saveCloseToTray(webStorage(), on); void setCloseToTray(on).catch(() => undefined); };
+  const clear = () => { void library.forgetSaved().then(() => setCleared(true)); };
+  const changeCss = (text: string) => { ss.set({ customCSS: text }); customFile.save(text); };
+  if (preset === 'ribs') {
+    const here = inTauri(), all = here || new URLSearchParams(location.search).has('all');      // ?all: a browser preview shows every setting
+    return (
+      <RibsSettings onClose={onClose} m={{
+        hideHeader: site.hideHeader, onHideHeader: (hideHeader) => ss.set({ hideHeader }),
+        css: site.customCSS, onCss: changeCss, showCss: all ? () => void revealFile('css').catch(() => undefined) : undefined,
+        checks: upd.enabled, onChecks: (v) => updates.setEnabled(v), version: APP_VERSION, checked: upd.checking ? 'Проверка…' : upd.manualResult ?? 'Проверить, вышла ли новая версия.', checking: upd.checking, onCheck: here ? () => void updates.check(true) : undefined,
+        miniTop: mini.onTop, onMiniTop: (onTop) => applyMini({ ...mini, onTop }), miniKey: mini.hotkey, onMiniKey: (hotkey) => applyMini({ ...mini, hotkey }), miniKeyText: MINI_HOTKEY_TEXT, miniKeyWorks: !mini.hotkey || hotkeyOk, openMini: all ? () => void miniOpen().catch(() => undefined) : undefined,
+        discord: discord.enabled, onDiscord: applyDiscord,
+        access: reach && { ...reach, text: accessText(reach) + pendingText(reach), set: (m) => void access.setMode(m), restart: () => void access.restart() },
+        openSite: () => void siteOpen('/'), hideSite: () => void siteShow(false),
+        volume: volumePercent(v.volume), onVolume: (p) => s.setVolume(p / 100), shuffle: v.shuffleWanted, onShuffle: (on) => s.setShuffle(on),
+        fade: all ? { value: fade, min: CROSSFADE_MIN, max: CROSSFADE_MAX, start: CROSSFADE_DEFAULT, set: changeFade } : undefined,
+        tray: all ? { on: toTray, set: changeTray } : undefined, cleared, onClear: clear,
+        logs: all ? { on: apiLog, set: changeApiLog, show: () => void revealFile('log').catch(() => undefined), folder: () => void revealFile('logs').catch(() => undefined) } : undefined,
+        diagnostics: all ? () => { window.location.href = '/diag.html'; } : undefined,
+      }} />
+    );
+  }
   return (
     <div className="mx-auto flex max-w-4xl flex-col gap-4 px-8 py-6">
       <PageHeading head={pageHead('settings', preset)} />
       <Card title="Внешний вид">
         <div>
           <div className="mb-3 text-sm font-medium">Стиль приложения</div>
-          <div className="flex flex-wrap gap-x-4 gap-y-5">
+          <div className="flex flex-wrap items-start gap-x-4 gap-y-5">
             {PRESET_IDS.map((id) => <PresetCard key={id} id={id} selected={preset === id} onSelect={() => setPreset(id)} />)}
           </div>
         </div>
@@ -135,6 +159,21 @@ export function Settings({ store: s, library, updates }: { store: PlayerStore; l
         </Row>
         <Row label="Спрятать окно сайта"><Btn onClick={() => siteShow(false)}>Спрятать</Btn></Row>
       </Card>
+      {reach && (
+        <Card title="Доступ к SoundCloud">
+          <p className="max-w-xl text-xs text-ink-3">{ACCESS_ABOUT}</p>
+          <div role="radiogroup" aria-label="Доступ к SoundCloud" className="inline-flex gap-2">
+            {ACCESS_MODES.map((m) => (
+              <button key={m.id} type="button" role="radio" aria-checked={reach.mode === m.id} aria-selected={reach.mode === m.id} onClick={() => void access.setMode(m.id)}
+                className="sq-tab px-4 py-1.5 text-sm font-medium">{m.title}</button>
+            ))}
+          </div>
+          <div className="flex min-h-9 items-center justify-between gap-6">
+            <p role="status" className="max-w-xl text-sm text-ink-2">{accessText(reach)}{pendingText(reach)}</p>
+            {reach.pending && <Btn onClick={() => void access.restart()}>Перезапустить</Btn>}
+          </div>
+        </Card>
+      )}
       <Card title="Воспроизведение">
         <Row label="Громкость" hint="Громкость SoundQuar. Общую громкость Windows она не меняет.">
           <div className="flex items-center gap-3">
@@ -203,7 +242,7 @@ export function Settings({ store: s, library, updates }: { store: PlayerStore; l
       <Card title="Свой CSS">
         <p className="text-xs text-ink-3">Этот CSS накладывается поверх soundcloud.com. Изменения применяются сразу. Акцентный цвет доступен как var(--cumulus-accent).</p>
         <textarea value={site.customCSS} spellCheck={false} aria-label="Свой CSS" rows={10}
-          onChange={(e) => { ss.set({ customCSS: e.target.value }); customFile.save(e.target.value); }}
+          onChange={(e) => changeCss(e.target.value)}
           className="w-full resize-y rounded-2xl border border-line bg-black/30 p-3 font-mono text-[12.5px] text-ink outline-none" />
         {inTauri() && (
           <div className="flex gap-3">
@@ -224,7 +263,7 @@ export function Settings({ store: s, library, updates }: { store: PlayerStore; l
       )}
       <Card title="Данные">
         <Row label="Сохранённые данные" hint="Библиотека и История хранятся на этом компьютере, чтобы открываться сразу. Токены и пароли не сохраняются.">
-          <Btn onClick={() => { void library.forgetSaved().then(() => setCleared(true)); }}>{cleared ? 'Очищено' : 'Очистить'}</Btn>
+          <Btn onClick={clear}>{cleared ? 'Очищено' : 'Очистить'}</Btn>
         </Row>
       </Card>
       <Card title="О приложении">

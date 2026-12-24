@@ -24,7 +24,9 @@ final class NativePlayback {
     /// True while the app (not the site) owns the playing track.
     private(set) var active = false
     private(set) var state = TrackState()
-    private(set) var queue = PlayQueue()
+    /// The queue; every change of it is told to `onQueue` (the queue screen follows it).
+    private(set) var queue = PlayQueue() { didSet { onQueue?() } }
+    var onQueue: (() -> Void)?
 
     /// The player of the current track.
     private var player: NativePlayer
@@ -44,6 +46,8 @@ final class NativePlayback {
     private var fadeBlocked = false
     private let resolve: @MainActor (Track) async throws -> StreamSource
     private let hasOutput: @MainActor () -> Bool
+    /// True while the sleep timer waits for the end of the track: when it ends nothing plays on (no next track, no repeat).
+    private let stopAtEnd: @MainActor () -> Bool
     private let report: @MainActor (Track) -> Void
     /// What to play after the last track of the queue, given that track (nil: nothing, stop as before).
     private let more: (@MainActor (Track) async -> [Track])?
@@ -56,6 +60,8 @@ final class NativePlayback {
     private var likeBusyId: Int?                // a like for this track is on its way: more presses are ignored
     /// Tracks in a row that could not be played (back to 0 once a track really plays).
     private(set) var skips = 0
+    /// The tracks of that row: one of them coming round again (repeat) stops the player instead of failing in a circle.
+    private var failedIds = Set<Int>()
     /// Nothing is loaded (stopped after failures or without an output device): Play starts the current track again.
     private(set) var stopped = false
     private var previewNoticed = false          // the Go+ message was shown for the current track
@@ -67,13 +73,15 @@ final class NativePlayback {
          likes: LikeBackend? = nil,
          hasOutput: @escaping @MainActor () -> Bool = { AudioOutput.hasDevice() },
          crossfade: @escaping @MainActor () -> Double = { 0 },
-         prepareLead: Double = Crossfade.prepareLead) {
+         prepareLead: Double = Crossfade.prepareLead,
+         stopAtEnd: @escaping @MainActor () -> Bool = { false }) {
         player = NativePlayer(policy: policy)
         spare = NativePlayer(policy: policy)
         self.crossfade = crossfade
         self.prepareLead = prepareLead
         self.resolve = resolve
         self.hasOutput = hasOutput
+        self.stopAtEnd = stopAtEnd
         self.report = report
         self.more = more
         self.likes = likes
@@ -103,6 +111,7 @@ final class NativePlayback {
     /// Plays `track` and, after it, the rest of `list`.
     func start(_ t: Track, in list: [Track], shuffle: Bool) {
         cancelMore()
+        failedIds = []
         queue.set(list.contains { $0.id == t.id } ? list : [t] + list, start: t.id, shuffle: shuffle)
         active = true
         begin(queue.current ?? t, skipping: false)
@@ -174,6 +183,37 @@ final class NativePlayback {
         onState?(state)
     }
 
+    // MARK: Repeat and the queue screen (0.9.1)
+
+    var repeatMode: RepeatMode { queue.repeatMode }
+
+    func setRepeat(_ m: RepeatMode) {
+        guard m != queue.repeatMode else { return }
+        queue.setRepeat(m)
+        guard active else { return }
+        state.repeatMode = m
+        onState?(state)
+    }
+
+    /// "Play next" (`next`) or "Add to queue". With nothing playing the track simply starts. True when it was put in the queue.
+    @discardableResult
+    func enqueue(_ t: Track, next: Bool) -> Bool {
+        guard active, !queue.isEmpty else { start(t, in: [t], shuffle: queue.shuffle); return false }
+        return queue.insert(t, next: next)
+    }
+
+    /// A click on a place in the queue screen: that track plays now.
+    func playQueued(entry id: Int) {
+        guard active, id != queue.currentEntry?.id, let t = queue.jump(entry: id) else { return }
+        cancelMore()
+        begin(t, skipping: true)
+    }
+
+    func removeQueued(entry id: Int) { guard active else { return }; queue.remove(entry: id) }
+    func moveQueued(from source: IndexSet, to destination: Int) { guard active else { return }; queue.moveUpcoming(from: source, to: destination) }
+    /// "Clear next": after the current track nothing of this list plays (repeat of the list plays what has played).
+    func clearUpcoming() { guard active else { return }; queue.clearUpcoming() }
+
     /// Likes or unlikes the current track. The heart changes at once; if the site refuses, it goes back and a message is shown.
     func toggleLike() {
         guard active, let t = track, let likes, likeBusyId != t.id else { return }
@@ -231,6 +271,7 @@ final class NativePlayback {
         active = false
         stopped = false
         skips = 0
+        failedIds = []
         track = nil
         player.stop()
         state = TrackState()
@@ -251,7 +292,7 @@ final class NativePlayback {
             let got = await more(last)
             guard let self, self.active, generation == self.moreGeneration else { return }
             self.moreLoading = false
-            self.queue.append(got)
+            self.queue.appendRelated(got)
             if let n = self.queue.next() { self.begin(n, skipping: true) }
             else if self.state.skipping { self.state.skipping = false; self.onState?(self.state) }
         }
@@ -287,6 +328,7 @@ final class NativePlayback {
         s.playing = autoplay
         s.canShuffle = true
         s.shuffle = queue.shuffle
+        s.repeatMode = queue.repeatMode
         s.canLike = likes != nil           // the heart writes the like to the account itself (step N3)
         s.skipping = skipping
         state = s
@@ -298,9 +340,11 @@ final class NativePlayback {
 
     /// Twice a second while a track plays: opens the next track in time and starts the transition (`Crossfade`).
     private func considerCrossfade() {
-        guard fade == nil, track != nil else { return }
+        guard fade == nil, let cur = track else { return }
         let seconds = crossfade()
-        guard seconds >= Double(Crossfade.minSeconds), let n = queue.upcoming.first else { dropPrepared(); return }
+        // repeat of one track (or a round of one): no transition into itself, the track starts again when it ends
+        guard seconds >= Double(Crossfade.minSeconds), let n = queue.peekAdvance(), n.id != cur.id, !stopAtEnd()
+        else { dropPrepared(); return }
         if let p = prepared, p.id != n.id || Date().timeIntervalSince(p.at) > Crossfade.preparedTTL { dropPrepared() }
         let d = state.duration, pos = state.position
         if prepared == nil, Crossfade.shouldPrepare(seconds: seconds, duration: d, position: pos, hasNext: true,
@@ -333,7 +377,7 @@ final class NativePlayback {
 
     /// The new track starts silent under the end of the old one; from now on the bar shows the new one.
     private func startCrossfade(_ n: Track, seconds: Double, left: Double) {
-        guard queue.upcoming.first?.id == n.id, queue.next() != nil else { return }
+        guard queue.peekAdvance()?.id == n.id, case .track(let m) = queue.advance(), m.id == n.id else { return }
         let preview = prepared?.preview ?? false
         prepared = nil
         let old = player
@@ -380,6 +424,20 @@ final class NativePlayback {
         onNotice?("Трек Go+: играет 30-секундный отрывок.")
     }
 
+    /// Repeat: the track that just ended plays again from the start in the same player (no new address asked for, no second
+    /// player, no new play report).
+    private func again() {
+        guard hasOutput() else { noOutput(); return }
+        endFade()
+        dropPrepared()
+        fadeBlocked = false
+        player.play()                                   // an ended track plays again from 0
+        state.position = 0
+        state.playing = true
+        state.skipping = false
+        onState?(state)
+    }
+
     /// Stops where it is: the track stays in the bar, Play starts it again.
     private func stopHere() {
         cancelMore()
@@ -403,13 +461,16 @@ final class NativePlayback {
     private func skip(_ t: Track, why: String) {
         let keepPlaying = state.playing
         skips += 1
+        failedIds.insert(t.id)
         if skips >= Self.maxSkips {
             skips = 0
+            failedIds = []
             stopHere()
             onNotice?("Подряд не удалось сыграть \(Self.maxSkips) треков. Проверьте интернет и нажмите «Играть».")
             return
         }
-        if let n = queue.next() {
+        // the next one (repeat of one track does not hold a broken track; repeat of the list may bring round a failed one: stop)
+        if let n = queue.peekNext(), !failedIds.contains(n.id), queue.next() != nil {
             onNotice?("Не удалось сыграть «\(t.title)»: \(why). Включаю следующий.")
             begin(n, skipping: true, autoplay: keepPlaying)
         } else {
@@ -429,15 +490,23 @@ final class NativePlayback {
             s.playing = true; s.skipping = moreLoading        // still waiting for the next tracks: keep showing it
             s.position = e.position
             skips = 0
-            if reported != t.id { reported = t.id; report(t) }       // the site does the same when a track starts
+            failedIds = []
+            if reported != t.id { reported = t.id; report(t) }       // once per start; a repeat of the same track is not reported again
         case .buffering, .loading:
             s.position = e.position
         case .paused:
             s.playing = false; s.position = e.position
         case .ended:
-            if let n = queue.next() { begin(n, skipping: true); return }
+            // the sleep timer waits for this end: the queue moves on, but nothing plays (the next track waits, paused)
+            let hold = stopAtEnd()
+            switch queue.advance() {
+            case .again: if !hold { again(); return }
+            case .track(let n): begin(n, skipping: !hold, autoplay: !hold); return
+            case .none: break
+            }
             s.playing = false; s.position = s.duration                // end of the queue: stay on the last track
-            if more != nil, !moreLoading { continueAfterEnd(of: t) }
+            // similar tracks only without repeat (repeat of the list or of the track comes first)
+            if !hold, queue.repeatMode == .off, more != nil, !moreLoading { continueAfterEnd(of: t) }
         case .failed(let why):
             skip(t, why: why)
             return

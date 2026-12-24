@@ -10,7 +10,10 @@ import ImageIO
 final class ImageCache {
     static let shared = ImageCache()
 
-    enum Variant: String { case color, mono, tiny, hot, split }
+    enum Variant: String { case color, mono, tiny, hot, split, film
+        // "На рёбрах": records cut out of film, in three sizes, as a negative and (lit) in their own colours
+        case disc, discLit, discSmall, discSmallLit, discBig, discBigLit
+    }
 
     final class Box { let image: CGImage; init(_ i: CGImage) { image = i } }
     private let memory: NSCache<NSString, Box> = {
@@ -19,6 +22,8 @@ final class ImageCache {
         return c
     }()
     private var inflight: [String: Task<CGImage?, Never>] = [:]
+    /// Pictures still being made (preview pictures wait for them).
+    var busy: Bool { !inflight.isEmpty }
 
     private func key(_ url: URL, _ v: Variant) -> NSString { "\(v.rawValue) \(url.absoluteString)" as NSString }
 
@@ -50,10 +55,10 @@ final class ImageCache {
         let task = Task<CGImage?, Never> {
             if AppMode.preview, url.host == PreviewFixtures.host {      // made-up covers: no file to decode
                 guard let cg = PreviewFixtures.cover(url).cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-                return await Task.detached(priority: .userInitiated) { Self.variant(cg, v) }.value
+                return await Task.detached(priority: .userInitiated) { Self.variant(cg, v, seed: stableHash(url.path)) }.value
             }
             guard let data = await Self.data(url) else { return nil }
-            return await Task.detached(priority: .userInitiated) { Self.make(data, v) }.value
+            return await Task.detached(priority: .userInitiated) { Self.make(data, v, seed: stableHash(url.path)) }.value
         }
         inflight[k as String] = task
         let img = await task.value
@@ -72,7 +77,7 @@ final class ImageCache {
     nonisolated(unsafe) private static let ci = CIContext(options: [.cacheIntermediates: false])
 
     /// Decodes the picture (at most 600 px, it is shown at most 300 pt) and makes the variant.
-    nonisolated static func make(_ data: Data, _ v: Variant) -> CGImage? {
+    nonisolated static func make(_ data: Data, _ v: Variant, seed: UInt64 = 0) -> CGImage? {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -81,10 +86,11 @@ final class ImageCache {
             kCGImageSourceThumbnailMaxPixelSize: v == .tiny ? 96 : 600,
         ]
         guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
-        return variant(img, v)
+        return variant(img, v, seed: seed)
     }
 
-    nonisolated static func variant(_ img: CGImage, _ v: Variant) -> CGImage? {
+    /// `seed`: the same number for the same address, so a record always has the same cut and the same bone in it.
+    nonisolated static func variant(_ img: CGImage, _ v: Variant, seed: UInt64 = 0) -> CGImage? {
         switch v {
         case .color: return img
         case .tiny: return square(img, side: CoverPixels.cells)
@@ -95,6 +101,14 @@ final class ImageCache {
             f.setValue(1.3, forKey: kCIInputContrastKey)
             guard let out = f.outputImage else { return img }
             return ci.createCGImage(out, from: out.extent) ?? img
+        case .film:                                  // "На рёбрах": the cover printed as a negative on blue X-ray film
+            return FilmRamp.negative(img, context: ci) ?? img
+        case .disc: return FilmRecord.cut(FilmRamp.negative(img, context: ci) ?? img, .card, seed: seed, lit: false)
+        case .discSmall: return FilmRecord.cut(FilmRamp.negative(img, context: ci) ?? img, .small, seed: seed, lit: false)
+        case .discBig: return FilmRecord.cut(FilmRamp.negative(img, context: ci) ?? img, .big, seed: seed, lit: false)
+        case .discLit: return FilmRecord.cut(img, .card, seed: seed, lit: true)
+        case .discSmallLit: return FilmRecord.cut(img, .small, seed: seed, lit: true)
+        case .discBigLit: return FilmRecord.cut(img, .big, seed: seed, lit: true)
         case .hot:                                   // Glitchcore: blown-out, oversaturated
             guard let out = hot(CIImage(cgImage: img)) else { return img }
             return ci.createCGImage(out, from: out.extent) ?? img

@@ -5,6 +5,8 @@ import { Cover } from './art';
 import { useDesign } from './design';
 import { AsciiCorners, Sparkle, Sprite, StitchRow } from './ornaments';
 import * as I from './icons';
+import { useTrackMenu } from './QueuePanel';
+import { RibsTrackCard, RibsTrackRow } from '../ribs/cards';
 
 export function Panel({ children, className = '' }: { children: ReactNode; className?: string }) {
   const { preset } = useDesign();
@@ -37,6 +39,7 @@ export function SectionTitle({ title, count }: { title: string; count?: number }
     <div className="flex items-center gap-2.5"><span className="font-label text-sm font-bold text-accent">&gt;&gt;</span>
       <h2 className="font-display relative text-[24px] leading-none uppercase" style={{ textShadow: '-2px 0 var(--color-accent-2)' }}>{title}</h2>{count !== undefined && <span className="font-label text-xs text-accent">[{count}]</span>}</div>
   );
+  if (preset === 'ribs') return <div className="flex items-baseline gap-2.5"><h2 className="text-[24px] leading-tight font-semibold">{title}</h2>{count !== undefined && <span className="text-[16px] text-ink-3">{count}</span>}</div>;
   return <div className="flex items-baseline gap-2"><h2 className="text-lg font-bold tracking-tight">{title}</h2>{count !== undefined && <span className="text-sm text-ink-3">{count}</span>}</div>;
 }
 
@@ -55,12 +58,21 @@ export function Section({ title, subtitle, count, action, children }: { title: s
 
 /** A horizontal strip that scrolls sideways. */
 export const Strip = ({ children }: { children: ReactNode }) => (
-  <div className="-mx-1 flex gap-4 overflow-x-auto px-1 pb-2 [scrollbar-width:thin]">{children}</div>
+  <div className="sq-strip -mx-1 flex gap-4 overflow-x-auto px-1 pb-2 [scrollbar-width:thin]">{children}</div>
 );
 
-export function TrackCard({ track, playing, onPlay }: { track: Track; playing?: boolean; onPlay: (t: Track) => void }) {
+/** A button that plays `track`; right click (or the menu key) opens "Play next" / "Add to queue". */
+export function MenuButton({ track, onClick, className, title, children }: { track: Track; onClick: () => void; className?: string; title?: string; children: ReactNode }) {
+  const menu = useTrackMenu(track);
+  return <button type="button" onClick={onClick} {...menu} className={className} title={title}>{children}</button>;
+}
+
+type CardProps = { track: Track; playing?: boolean; onPlay: (t: Track) => void };
+export const TrackCard = (p: CardProps) => (useDesign().preset === 'ribs' ? <RibsTrackCard size={160} {...p} /> : <PlainTrackCard {...p} />);
+function PlainTrackCard({ track, playing, onPlay }: CardProps) {
+  const menu = useTrackMenu(track);
   return (
-    <button type="button" onClick={() => onPlay(track)} className="group w-40 shrink-0 text-left" title={`${track.title} — ${track.artist}`}>
+    <button type="button" onClick={() => onPlay(track)} {...menu} className="group w-40 shrink-0 text-left" title={`${track.title} — ${track.artist}`}>
       <div className="relative">
         <Cover url={track.artworkUrl ?? track.artistAvatarUrl} title={track.title} live={playing} className={`w-full ${playing ? 'ring-2 ring-accent' : ''}`} />
         <span className="absolute bottom-2 left-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] tabular-nums text-white">{formatTime(track.durationMs / 1000)}</span>
@@ -100,9 +112,12 @@ export function PlaylistCard({ item, onOpen, onPlay, hint = 'Открыть' }: 
 
 export const plural = (n: number) => { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? 'трек' : a >= 2 && a <= 4 && (b < 10 || b >= 20) ? 'трека' : 'треков'; };
 
-export function TrackRow({ track, right, playing, onPlay }: { track: Track; right?: ReactNode; playing?: boolean; onPlay: (t: Track) => void }) {
+type RowProps = { track: Track; right?: ReactNode; playing?: boolean; onPlay: (t: Track) => void };
+export const TrackRow = (p: RowProps) => (useDesign().preset === 'ribs' ? <RibsTrackRow track={p.track} playing={p.playing} onPlay={p.onPlay} trailing={p.right ?? formatTime(p.track.durationMs / 1000)} /> : <PlainTrackRow {...p} />);
+function PlainTrackRow({ track, right, playing, onPlay }: RowProps) {
+  const menu = useTrackMenu(track);
   return (
-    <button type="button" onClick={() => onPlay(track)} className={`group flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-fade/5 ${playing ? 'bg-accent/15' : ''}`}>
+    <button type="button" onClick={() => onPlay(track)} {...menu} className={`group flex w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-fade/5 ${playing ? 'bg-accent/15' : ''}`}>
       <div className="relative size-12 shrink-0">
         <Cover url={track.artworkUrl ?? track.artistAvatarUrl} title={track.title} size="t120x120" live={playing} className="size-12 !rounded-lg" />
         <span className="absolute inset-0 grid place-items-center rounded-lg bg-black/50 text-white opacity-0 transition-opacity group-hover:opacity-100"><I.Play size={18} fill /></span>

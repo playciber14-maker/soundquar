@@ -1,6 +1,6 @@
 [package]
 name = "soundquar-win"
-version = "0.9.0"
+version = "0.12.0"
 description = "SoundQuar for Windows"
 edition = "2021"
 
@@ -21,6 +21,8 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
 # The app's own player, see ../native-engine
 native-engine = { path = "../native-engine" }
+# Reaches SoundCloud where a provider closes it (0.11.0, src/access.rs), see ../site-access
+site-access = { path = "../site-access" }
 # Updates (0.9.0, src/updater.rs): the signed installer from the latest GitHub release, checked with the key in tauri.conf.json
 tauri-plugin-updater = "2"
 semver = "1"
@@ -28,12 +30,15 @@ semver = "1"
 # The error box shown when WebView2 is missing (lib.rs). Since 0.8.0 no real clicks are made on the SoundCloud page, so
 # webview2-com is no longer needed.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging"] }
+# Registry: is a system proxy set; ToolHelp: is the browser of the last start still closing (src/access.rs)
+windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_System_Diagnostics_ToolHelp"] }
 souvlaki = "0.8"
 
 [dev-dependencies]
 # checks a signed release file the way the updater does (scripts/make-update.sh); already used by tauri-plugin-updater
 minisign-verify = "0.3"
+# a pretend provider for the test of the first start in a closed network (src/access.rs)
+site-access = { path = "../site-access", features = ["pretend"] }
 # a pretend app for the update test (src/updater.rs): the real updater plugin against a local server
 tauri = { version = "2", features = ["tray-icon", "image-png", "test"] }
 

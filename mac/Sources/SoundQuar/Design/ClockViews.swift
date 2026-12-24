@@ -30,7 +30,7 @@ struct ClockWaveform: NSViewRepresentable {
         v.live = live
         v.accent = NSColor(accent)
         v.rest = NSColor(Palette.ink.opacity(0.32))
-        v.round = SQDesign.preset == .classic || SQDesign.preset == .y2k
+        v.round = SQDesign.look == .classic || SQDesign.look == .y2k
         v.onSeek = onSeek
     }
 }
@@ -52,7 +52,7 @@ struct ClockLabel: NSViewRepresentable {
     func updateNSView(_ v: LabelView, context: Context) {
         v.live = live
         v.staticDuration = staticDuration
-        v.font = NSFont(name: "Menlo", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+        v.font = NSFont(name: SQDesign.look == .ribs ? "Fira Sans Condensed" : "Menlo", size: SQDesign.look == .ribs ? size * 1.18 : size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
         v.textColor = NSColor(color)
         v.refresh()
     }

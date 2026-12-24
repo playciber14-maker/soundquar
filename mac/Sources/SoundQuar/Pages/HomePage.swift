@@ -23,9 +23,9 @@ struct HomePage: View {
 
     var body: some View {
         ScrollView {
+            if lightTable { ribsTable }
             VStack(alignment: .leading, spacing: 40) {
-                greeting
-                hero
+                if !lightTable { greeting; hero }
                 if !continueTracks.isEmpty { continueBlock }
                 HStack(alignment: .top, spacing: 28) {
                     waveBlock.frame(maxWidth: .infinity, alignment: .topLeading)
@@ -38,7 +38,7 @@ struct HomePage: View {
                 footer
             }
             .padding(.horizontal, 36)
-            .padding(.top, 26)
+            .padding(.top, lightTable ? 14 : 26)
             .padding(.bottom, 28 + bottomInset)
             .frame(maxWidth: 1180, alignment: .leading)
             .frame(maxWidth: .infinity)
@@ -75,6 +75,21 @@ struct HomePage: View {
 
     private func isPlaying(_ t: Track) -> Bool { player.state.hasTrack && samePath(t.permalinkURL, player.state.trackURL) }
 
+    // MARK: The light table of "На рёбрах" (instead of the greeting and the flow card)
+
+    private var lightTable: Bool { SQDesign.look == .ribs && !XRayEngine.unavailable }
+
+    private var ribsTable: some View {
+        RibsTable(player: player, queue: player.queue, track: flowTrack, live: flowIsPlaying, bars: wave,
+                  mix: model.mix, mixTracks: model.mixTracks, loading: catalog.state != .ready,
+                  flow: {
+                      if let first = model.mixTracks.first { play(first, in: model.mixTracks) }
+                      else if let mix = model.mix { player.playPlaylist(PlaylistRef(mix)) } else if let t = flowTrack { play(t, in: [t]) }
+                  },
+                  openMix: { if let mix = model.mix { nav.openPlaylist(PlaylistRef(mix)) } },
+                  refresh: { catalog.refresh(); library.refresh(); rebuild(force: true) })
+    }
+
     // MARK: Greeting
 
     private var greetingWord: String {
@@ -91,7 +106,7 @@ struct HomePage: View {
         let first = greetingWord == "ночи" ? "Доброй" : (greetingWord == "утро" ? "Доброе" : "Добрый")
         return HStack(alignment: .center, spacing: 18) {
             VStack(alignment: .leading, spacing: 8) {
-                switch SQDesign.preset {
+                switch SQDesign.look {
                 case .gothic:
                     Text("THE CURRENT · ЛИЧНАЯ РЕКА · 24/7").font(.custom("Menlo", size: 11)).tracking(2).foregroundStyle(Palette.textMuted)
                     let en = ["ночи": "Good night", "утро": "Good morning", "день": "Good afternoon"][greetingWord] ?? "Good evening"
@@ -101,6 +116,8 @@ struct HomePage: View {
                 case .cute:
                     Text("личная речка · течёт 24/7 ~").font(.sqLabel(13)).foregroundStyle(Palette.accent2)
                     Text("\(first.lowercased()) \(greetingWord), \(name) >_<").font(.sqTitle(36)).foregroundStyle(Palette.textPrimary).lineLimit(1)
+                case .ribs:
+                    PageTitle(text: "\(first) \(greetingWord), \(name)", size: 34)
                 case .y2k, .glitch:
                     PresetKicker("Личная река · течёт 24/7")
                     PageTitle(text: "\(first) \(greetingWord), \(name)", size: 36)
@@ -108,20 +125,20 @@ struct HomePage: View {
                     Text("ЛИЧНАЯ РЕКА · ТЕЧЁТ 24/7").font(.sq(12, .semibold)).tracking(2.6).foregroundStyle(Palette.textMuted)
                     (Text("\(first) ").foregroundStyle(Palette.textPrimary)
                      + Text("\(greetingWord), \(name)")
-                        .foregroundStyle(LinearGradient(colors: [Color(hex: 0xc084fc), Color(hex: 0xf5d0fe)], startPoint: .leading, endPoint: .trailing)))
+                        .foregroundStyle(LinearGradient(colors: SQDesign.plain ? [Palette.textSecondary] : [Color(hex: 0xc084fc), Color(hex: 0xf5d0fe)], startPoint: .leading, endPoint: .trailing)))
                         .font(.sqDisplay(40, .bold)).lineLimit(1)
                 }
             }
             Spacer()
-            ArtworkView(url: Artwork.sized(library.profile?.avatarURL, "t200x200"), radius: SQDesign.preset == .classic || SQDesign.preset == .y2k ? 40 : (SQDesign.preset == .gothic ? 1 : (SQDesign.preset == .glitch ? 4 : 0)))
+            ArtworkView(url: Artwork.sized(library.profile?.avatarURL, "t200x200"), radius: SQDesign.look == .classic || SQDesign.look == .y2k ? 40 : (SQDesign.look == .gothic ? 1 : (SQDesign.look == .glitch ? 4 : 0)))
                 .frame(width: 64, height: 64)
                 .overlay {
-                    switch SQDesign.preset {
+                    switch SQDesign.look {
                     case .gothic: Rectangle().stroke(Color(white: 0.4), lineWidth: 1).padding(-4)
                     case .cute: PixelRect(step: 3).stroke(Palette.ornament, lineWidth: 2)
                     case .y2k: Circle().stroke(Palette.ornament, lineWidth: 3)
                     case .glitch: RoundedRectangle(cornerRadius: 4).stroke(Palette.defaultAccent, lineWidth: 1.5).shadow(color: Palette.accent2, radius: 8)
-                    case .classic: EmptyView()
+                    case .ribs, .classic: EmptyView()
                     }
                 }
         }
@@ -165,9 +182,9 @@ struct HomePage: View {
                 .frame(width: 250, height: 250)
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
-                    Text(SQDesign.preset == .gothic ? "NOW · ТЕЧЕНИЕ" : (SQDesign.preset == .cute ? "сейчас течёт" : "ТЕЧЕНИЕ"))
-                        .font(SQDesign.preset == .gothic ? .custom("Menlo", size: 12).weight(.bold) : .sqLabel(12, .bold))
-                        .tracking(SQDesign.preset == .cute ? 0 : 2.4)
+                    Text(SQDesign.look == .gothic ? "NOW · ТЕЧЕНИЕ" : (SQDesign.look == .cute ? "сейчас течёт" : "ТЕЧЕНИЕ"))
+                        .font(SQDesign.look == .gothic ? .custom("Menlo", size: 12).weight(.bold) : .sqLabel(12, .bold))
+                        .tracking(SQDesign.look == .cute ? 0 : 2.4)
                         .foregroundStyle(accent)
                     if let mix = model.mix {
                         Button { nav.openPlaylist(PlaylistRef(mix)) } label: {
@@ -179,8 +196,8 @@ struct HomePage: View {
                 }
                 if let t {
                     Text(t.title).font(.sqDisplay(30, .bold)).foregroundStyle(Palette.textPrimary).lineLimit(2)
-                    Text(SQDesign.preset == .gothic ? t.artist.uppercased() : t.artist)
-                        .font(SQDesign.preset == .gothic ? .custom("Menlo", size: 14) : .sq(17))
+                    Text(SQDesign.look == .gothic ? t.artist.uppercased() : t.artist)
+                        .font(SQDesign.look == .gothic ? .custom("Menlo", size: 14) : .sq(17))
                         .foregroundStyle(Palette.textSecondary).lineLimit(1)
                     ClockWaveform(clock: player.clock, live: live, bars: wave, accent: accent) { player.seek(to: $0) }
                     .frame(height: 70)
@@ -204,7 +221,7 @@ struct HomePage: View {
             }
         }
         .padding(26)
-        .presetPanel(radius: 32, opacity: SQDesign.preset == .classic ? 0.55 : 0.9)
+        .presetPanel(radius: 32, opacity: SQDesign.look == .classic ? 0.55 : 0.9)
     }
 
     // MARK: Continue
@@ -255,7 +272,7 @@ struct HomePage: View {
                 }
             }
             .padding(12)
-            .presetPanel(radius: 24, opacity: SQDesign.preset == .classic ? 0.4 : 0.85)
+            .presetPanel(radius: 24, opacity: SQDesign.look == .classic ? 0.4 : 0.85)
         }
     }
 
@@ -274,7 +291,7 @@ struct HomePage: View {
                 }
             }
             .padding(12)
-            .presetPanel(radius: 24, opacity: SQDesign.preset == .classic ? 0.4 : 0.85)
+            .presetPanel(radius: 24, opacity: SQDesign.look == .classic ? 0.4 : 0.85)
         }
     }
 
@@ -298,7 +315,7 @@ struct HomePage: View {
                 }
             }
             .padding(12)
-            .presetPanel(radius: 24, opacity: SQDesign.preset == .classic ? 0.4 : 0.85)
+            .presetPanel(radius: 24, opacity: SQDesign.look == .classic ? 0.4 : 0.85)
         }
     }
 
@@ -314,21 +331,22 @@ struct HomePage: View {
                 }
             }
             .padding(12)
-            .presetPanel(radius: 24, opacity: SQDesign.preset == .classic ? 0.4 : 0.85)
+            .presetPanel(radius: 24, opacity: SQDesign.look == .classic ? 0.4 : 0.85)
         }
     }
 
     private var footer: some View {
         let text: String
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .gothic: text = "+ · † · THE CURRENT NEVER STOPS · † · +"
         case .cute: text = "течение не кончается x_x  <3"
         case .y2k: text = "✦ · течение продолжается · ✦"
         case .glitch: text = ">> течение продолжается_ // no signal lost"
+        case .ribs: text = "Течение продолжается, очередь доливается сама"
         case .classic: text = "∞  ·  течение продолжается — очередь доливается сама"
         }
         return Text(text)
-            .font(SQDesign.preset == .cute ? .sqLabel(15) : .custom("Menlo", size: 13))
+            .font(SQDesign.look == .cute ? .sqLabel(15) : .sqMono(13))
             .foregroundStyle(Palette.textMuted)
             .frame(maxWidth: .infinity).frame(height: 70)
     }
@@ -345,14 +363,14 @@ struct FavoriteRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 14) {
-                ArtworkView(url: Artwork.sized(artist.avatarURL, "t200x200"), radius: SQDesign.preset == .classic ? 25 : (SQDesign.preset == .gothic ? 1 : 0))
+                ArtworkView(url: Artwork.sized(artist.avatarURL, "t200x200"), radius: SQDesign.look == .classic ? 25 : (SQDesign.look == .gothic ? 1 : 0))
                     .frame(width: 50, height: 50)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(artist.name).font(.sq(14.5, .semibold)).foregroundStyle(Palette.textPrimary).lineLimit(1)
                     Text(track?.title ?? "свежего трека нет").font(.sq(13)).foregroundStyle(playing ? Palette.accent2 : Palette.textSecondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                Text("\(artist.plays)×").font(.custom("Menlo", size: 12)).foregroundStyle(Palette.textMuted)
+                Text("\(artist.plays)×").font(.sqMono(12)).foregroundStyle(Palette.textMuted)
                     .help("\(artist.plays) прослушиваний в истории")
             }
             .padding(.vertical, 6).padding(.horizontal, 10)
@@ -371,7 +389,7 @@ struct HeroCover: View {
     let accent: Color
 
     var body: some View {
-        switch SQDesign.preset {
+        switch SQDesign.look {
         case .gothic:
             ArtworkView(url: url, radius: 1)
                 .overlay(Rectangle().stroke(Color.white, lineWidth: 1))
@@ -400,6 +418,10 @@ struct HeroCover: View {
                 .overlay(Rectangle().stroke(Palette.defaultAccent, lineWidth: 1.5))
                 .overlay(alignment: .topLeading) { BiohazardMark(color: Palette.defaultAccent).frame(width: 30, height: 30).offset(x: -12, y: -12) }
                 .pulseGlow(Palette.accent2, radius: 24)
+        case .ribs:
+            ArtworkView(url: url, radius: 5)
+                .overlay(alignment: .top) { FilmClip().offset(y: -9) }
+                .shadow(color: Palette.ornament.opacity(0.2), radius: 12, y: 6)
         case .classic:
             ArtworkView(url: url, radius: 24)
                 .pulseGlow(accent, radius: 22)

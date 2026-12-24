@@ -1,0 +1,133 @@
+/* "На рёбрах": X-ray film on a light table (Mac: Design/Chrome.swift, the `.ribs` cases). Flat, square, thin aluminium edges;
+   red is only the grease pencil: what plays or is chosen. */
+
+/* ---------- panels: a sheet of matte glass ---------- */
+:root[data-preset='ribs'] .sq-panel { border-radius: 4px; border: 1px solid color-mix(in srgb, var(--color-line) 55%, transparent); background: color-mix(in srgb, var(--color-surface) 94%, transparent); }
+:root[data-preset='ribs'] .sq-queue.sq-panel { background: var(--color-side-top); }
+
+/* ---------- buttons ---------- */
+:root[data-preset='ribs'] .sq-btn { border-radius: 0; font-weight: 600; }
+:root[data-preset='ribs'] .sq-btn-primary { background: var(--color-ink); color: #fff; }
+:root[data-preset='ribs'] .sq-btn-primary:hover:not(:disabled) { background: #1d3a50; }
+:root[data-preset='ribs'] .sq-btn-ghost { color: var(--color-ink); }
+:root[data-preset='ribs'] .sq-btn-ghost:hover:not(:disabled) { background: color-mix(in srgb, var(--color-ink) 8%, transparent); }
+:root[data-preset='ribs'] .sq-btn:active:not(:disabled) { transform: scale(.97); }
+
+/* ---------- tabs and chips ---------- */
+:root[data-preset='ribs'] .sq-tab { border-radius: 0; font-weight: 600; color: var(--color-ink-2); background: color-mix(in srgb, var(--color-ink) 6%, transparent); }
+:root[data-preset='ribs'] .sq-tab:hover { color: var(--color-ink); background: color-mix(in srgb, var(--color-ink) 12%, transparent); }
+:root[data-preset='ribs'] .sq-tab[aria-selected='true'] { background: var(--color-ink); color: #fff; }
+
+/* ---------- the menu, the top rail, the window's own bar ---------- */
+:root[data-preset='ribs'] .sq-nav-pill { display: none; }
+:root[data-preset='ribs'] .sq-nav { border-radius: 3px; }
+:root[data-preset='ribs'] .sq-nav:hover { background: color-mix(in srgb, var(--color-ink) 8%, transparent); }
+:root[data-preset='ribs'] .sq-nav[aria-current='page'] { background: var(--color-content-top); color: var(--color-ink); }
+:root[data-preset='ribs'] .sq-rail { border-right: 1.5px solid var(--color-line); }
+:root[data-preset='ribs'] .sq-rail:hover, :root[data-preset='ribs'] .sq-rail:focus-within { box-shadow: 8px 0 24px rgba(16, 32, 46, .25); }
+:root[data-preset='ribs'] .sq-topbar { background: var(--color-side-top); border-bottom: 1.5px solid var(--color-line); }
+:root[data-preset='ribs'] .sq-titlebar { background: var(--color-side-top); }
+
+/* ---------- the search field ---------- */
+:root[data-preset='ribs'] .sq-search { border-radius: 4px; background: #dfe7ea; border: 1.5px solid transparent; }
+:root[data-preset='ribs'] .sq-search:focus-within { border-color: var(--color-ink); }
+:root[data-preset='ribs'] .sq-search kbd { background: transparent; color: var(--color-ink-2); font-size: 14px; }
+
+/* ---------- the big Play button: a red pencil dot ---------- */
+:root[data-preset='ribs'] .sq-play:hover { background: #b3231a; }
+:root[data-preset='ribs'] .sq-play:active { transform: scale(.96); }
+
+/* ---------- covers: negatives, their own colours under the pointer and while they play ---------- */
+:root[data-preset='ribs'] .sq-cover { border-radius: 4px; }
+:root[data-preset='ribs'] .sq-cover canvas { position: absolute; inset: 0; width: 100%; height: 100%; transition: opacity .2s ease; }
+:root[data-preset='ribs'] .group:hover .sq-cover canvas, :root[data-preset='ribs'] .sq-cover[data-live='true'] canvas, :root[data-preset='ribs'] .sq-cover:hover canvas { opacity: 0; }
+
+/* ---------- keyboard focus and scrollbars on a light table ---------- */
+:root[data-preset='ribs'] :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+:root[data-preset='ribs'] input:focus-visible { outline: none; }
+:root[data-preset='ribs'] * { scrollbar-color: var(--color-line) transparent; }
+
+/* ---------- the living X-ray (ribs/xray/view.ts): a canvas and the elements that follow it ---------- */
+.sq-xray { position: relative; }
+.sq-xray-canvas, .sq-xray-over { position: absolute; inset: 0; }
+.sq-xray-canvas { width: 100%; height: 100%; }
+.sq-xray-over > * { position: absolute; top: 0; left: 0; }
+.sq-xray-mark, .sq-xray-clip, .sq-xray-text { pointer-events: none; }
+.sq-xray-clip { display: block; background: linear-gradient(#c6d0d4, #c6d0d4) center 60% / 31% 35% no-repeat #10202e; border-radius: 0 0 12% 12% / 0 0 15% 15%; }
+.sq-xray-film { cursor: pointer; text-align: left; border-radius: 6px; }
+.sq-xray-film:disabled { pointer-events: none; }
+.sq-xray-caption { position: absolute; top: 0; left: 0; display: block; color: #10202e; }
+.sq-xray-caption > * { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.24; }
+.sq-xray-caption > b { font-weight: 600; }
+.sq-xray-bar { cursor: pointer; touch-action: none; border-radius: 5px; }
+.sq-xray-strip { inset: -3px 0; width: 100%; height: calc(100% + 6px); }
+.sq-xray-text { white-space: nowrap; line-height: 1.24; }
+.sq-xray-time { font-family: 'Marck Script', 'Segoe Print', cursive; color: #cf2a1e; }
+.sq-xray-full { text-align: right; color: #10202e; font-variant-numeric: tabular-nums; }
+.sq-xray-hint { text-align: center; color: #10202e; font-variant-numeric: tabular-nums; }
+
+/* a title is written from left to right when the track changes */
+.sq-written { animation: sq-written .62s cubic-bezier(.77, 0, .175, 1) both; }
+@keyframes sq-written { from { clip-path: inset(-20px 100% -20px -12px); } to { clip-path: inset(-20px -12px -20px -12px); } }
+@media (prefers-reduced-motion: reduce) { .sq-written { animation: none; } }
+:root[data-preset='ribs'] .sq-icon { border-radius: 3px; }
+:root[data-preset='ribs'] .sq-icon:hover:not(:disabled) { background: color-mix(in srgb, var(--color-ink) 8%, transparent); }
+
+/* ---------- the player: the lower rail of the light table, edge to edge ---------- */
+.sq-lower-rail { background: var(--color-side-top); border-top: 1.5px solid var(--color-line); }
+.sq-lower-rail .font-label { font-size: 12px; color: var(--color-ink-2); }
+:root[data-preset='ribs'] .sq-halo { filter: none; animation: none; box-shadow: none; }
+:root[data-preset='ribs'] .sq-halo::before, :root[data-preset='ribs'] .sq-halo::after { display: none; }
+:root[data-preset='ribs'] input[type='range'] { accent-color: var(--color-ink); }
+
+/* ---------- things on the table (ribs/things.tsx) ---------- */
+.sq-film-shadow { box-shadow: 0 6px 10px rgba(16, 32, 46, .26); }
+.sq-disc { position: relative; display: block; flex-shrink: 0; }
+.sq-disc[data-bare]::before { content: ''; position: absolute; inset: 1%; border-radius: 50%; background: #a9b7bd; }      /* unexposed film */
+.sq-plate { position: absolute; display: block; pointer-events: none; transition: opacity .18s ease-out; }
+.sq-develop { animation: sq-develop .55s cubic-bezier(.23, 1, .32, 1) both; }
+@keyframes sq-develop { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0); } }
+.sq-ring-hand { stroke-dasharray: 1; animation: sq-ring-hand .45s cubic-bezier(.77, 0, .175, 1) both; }
+@keyframes sq-ring-hand { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.sq-wait { width: 14px; height: 14px; flex-shrink: 0; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--color-ink) 25%, transparent); border-top-color: var(--color-ink); animation: sq-turn 1s linear infinite; }
+@keyframes sq-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .sq-develop, .sq-ring-hand, .sq-wait { animation: none; } }
+:root[data-effects='off'] :is(.sq-develop, .sq-ring-hand, .sq-written) { animation: none; }
+.sq-row { border-radius: 0; }
+.sq-row:hover { background: color-mix(in srgb, var(--color-ink) 7%, transparent); }
+:root[data-preset='ribs'] .sq-divider:focus-visible { outline: none; }
+:root[data-preset='ribs'] .sq-divider:focus-visible > span:last-child { outline: 2px solid var(--color-accent); outline-offset: -4px; }
+:root[data-preset='ribs'] .sq-bone:focus-visible { outline-offset: 3px; }
+/* room around the things in a strip for their shadows and the ring around a title */
+:root[data-preset='ribs'] .sq-strip { margin: -8px -20px 0; padding: 8px 20px 14px; gap: 24px; }
+
+/* ---------- a search field in the glass of the table ---------- */
+.sq-well { border: 1px solid var(--color-line); border-radius: 3px; background: #dfe7ea; }
+.sq-well:focus-within { border-color: var(--color-ink); box-shadow: inset 0 0 0 .5px var(--color-ink); }
+.sq-well input { border: 0; }
+
+/* ---------- what moves on the pages (ribs/motion.tsx); a page under the open player card stands still ---------- */
+.sq-bulb { animation: sq-bulb 3s steps(6) infinite; }
+@keyframes sq-bulb { 0% { opacity: 1; } 30% { opacity: .92; } 40% { opacity: var(--low); } 50% { opacity: .8; } 72% { opacity: 1; } 80% { opacity: var(--mid); } 100% { opacity: 1; } }
+.sq-burn { animation: sq-burn .8s steps(8) infinite; }
+@keyframes sq-burn { to { transform: translateX(-100%); } }
+.sq-wave { animation: sq-wave 2.6s cubic-bezier(.45, 0, .55, 1) .35s; }
+@keyframes sq-wave { 0% { transform: rotate(0); } 16.7% { transform: rotate(-8.6deg); } 33.3% { transform: rotate(5.7deg); } 50% { transform: rotate(-8.6deg); } 66.7% { transform: rotate(5.7deg); } 83.3% { transform: rotate(-7.4deg); } 100% { transform: rotate(0); } }
+.sq-record-turns { animation: sq-turn 12s linear infinite; }
+.sq-developing { animation: sq-developing 1.1s ease-in-out infinite alternate; }
+@keyframes sq-developing { from { clip-path: inset(0 0 95% 0); } to { clip-path: inset(0); } }
+:root[data-curtain] main :is(.sq-bulb, .sq-burn, .sq-wave, .sq-record-turns) { animation-play-state: paused !important; }
+@media (prefers-reduced-motion: reduce) { .sq-developing { animation: none; clip-path: inset(0 0 38% 0); } }
+:root[data-effects='off'] .sq-developing { animation: none; clip-path: inset(0 0 38% 0); }
+.sq-lit { animation: sq-lit .16s ease-out; }
+@keyframes sq-lit { from { opacity: 0; } }
+
+/* ---------- the queue: vertebrae on dark film ---------- */
+.sq-queue-film { scrollbar-color: #4a6b7e transparent; }
+.sq-queue-film * { scrollbar-color: #4a6b7e transparent !important; }
+.sq-film-btn { border-radius: 2px; }
+.sq-film-btn:hover:not(:disabled) { color: #fff; background: rgba(169, 196, 209, .16); }
+.sq-vertebra::after { content: ''; position: absolute; left: 85px; right: 12px; bottom: 0; height: 1px; background: rgba(143, 178, 196, .16); }
+.sq-vertebra:hover:not([data-current]) { background: rgba(169, 196, 209, .09); }
+.sq-vertebra[data-dragging] { background: #17324a !important; box-shadow: 0 6px 16px rgba(0, 0, 0, .45); }
+:root[data-preset='ribs'] .sq-queue-film :focus-visible { outline-color: #ff9a86; }

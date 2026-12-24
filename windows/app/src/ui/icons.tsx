@@ -32,3 +32,7 @@ export const Moon = mk(<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" /
 export const Mini = mk(<><rect x="3" y="5" width="18" height="14" rx="2" /><rect x="11.5" y="11.5" width="7" height="5" rx="1" fill="currentColor" stroke="none" /></>);
 export const Close = mk(<path d="M6 6l12 12M18 6L6 18" />);
 export const Expand = mk(<path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" />);
+export const Repeat = mk(<path d="M17 3l3 3-3 3M4 11V9.5A3.5 3.5 0 0 1 7.5 6H20M7 21l-3-3 3-3M20 13v1.5a3.5 3.5 0 0 1-3.5 3.5H4" />);
+export const RepeatOne = mk(<><path d="M17 3l3 3-3 3M4 11V9.5A3.5 3.5 0 0 1 7.5 6H20M7 21l-3-3 3-3M20 13v1.5a3.5 3.5 0 0 1-3.5 3.5H4" /><path d="M11 10.5l1.5-1v5" strokeWidth={1.6} /></>);
+export const QueueList = mk(<><path d="M4 6h16M4 11h16M4 16h9" /><path d="M16 14.5l5 3-5 3z" fill="currentColor" /></>);
+export const Grip = mk(<><circle cx="9" cy="6" r="1.2" fill="currentColor" /><circle cx="15" cy="6" r="1.2" fill="currentColor" /><circle cx="9" cy="12" r="1.2" fill="currentColor" /><circle cx="15" cy="12" r="1.2" fill="currentColor" /><circle cx="9" cy="18" r="1.2" fill="currentColor" /><circle cx="15" cy="18" r="1.2" fill="currentColor" /></>);

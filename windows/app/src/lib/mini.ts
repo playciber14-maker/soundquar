@@ -75,6 +75,26 @@ export function relaySnapshots(p: PlayerLike, send: (s: MiniSnapshot) => void): 
   return () => offs.forEach((f) => f());
 }
 
+/** The playing track's waveform for the small window: sent once for every track (the window has no network of its own). */
+export interface MiniBars { url: string; bars: number[] }
+export function parseMiniBars(x: unknown): MiniBars | null {
+  if (!x || typeof x !== 'object') return null;
+  const { url, bars } = x as Record<string, unknown>;
+  return typeof url === 'string' && Array.isArray(bars) && bars.length <= 2000 && bars.every((v) => typeof v === 'number' && Number.isFinite(v)) ? { url, bars: bars as number[] } : null;
+}
+export function relayBars(p: Pick<PlayerLike, 'getView' | 'subscribeView'>, waveformFor: (url: string) => Promise<number[]>, send: (b: MiniBars) => void): () => void {
+  let url = '', stopped = false;
+  const push = () => {
+    const now = p.getView().track.url;
+    if (now === url) return;
+    url = now;
+    if (now) waveformFor(now).then((bars) => { if (!stopped && url === now) send({ url: now, bars: bars.map((v) => Math.round(v * 100) / 100) }); }, () => undefined);
+  };
+  const off = p.subscribeView(push);
+  push();
+  return () => { stopped = true; off(); };
+}
+
 /** The player as the small window sees it: the main window's snapshots in, commands out. */
 export class RemotePlayer implements PlayerLike {
   private snap: MiniSnapshot | null = null;

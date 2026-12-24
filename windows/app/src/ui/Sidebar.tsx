@@ -4,6 +4,7 @@ import { PAGE_TITLES, type Page } from './nav';
 import { useDesign } from './design';
 import { BrandMark, Sparkle, Sprite } from './ornaments';
 import * as I from './icons';
+import { shapeOf } from '../lib/design';
 
 /** The side menu is a narrow rail of icons (72 px); hovering it slides the labels out over the page, the page does not move
  *  (Mac: SidebarView). */
@@ -35,7 +36,7 @@ export function Sidebar({ page, onGo, onSearch }: { page: Page; onGo: (p: Page) 
     <div className="relative z-20 shrink-0" style={{ width: RAIL_WIDTH }}>
       <nav aria-label="Разделы" className="sq-rail absolute inset-y-0 left-0 flex flex-col gap-1 overflow-hidden bg-gradient-to-b from-side-top to-side-bottom px-3 pt-4 pb-3">
         <div className="mb-4 flex h-9 items-center gap-3 pl-1.5">
-          {preset === 'classic'
+          {shapeOf(preset) === 'classic'
             ? <span className="grid size-[34px] shrink-0 place-items-center rounded-[9px] bg-accent text-on-accent"><I.Note size={18} /></span>
             : <span className="shrink-0"><BrandMark preset={preset} size={34} /></span>}
           <span className="sq-rail-label whitespace-nowrap" style={preset === 'gothic' ? { fontFamily: 'var(--font-title)', fontSize: 24, fontWeight: 400 } : { fontFamily: 'var(--font-display)', fontSize: 17, fontWeight: 600, fontStyle: preset === 'y2k' ? 'italic' : 'normal' }}>SoundQuar</span>
@@ -46,7 +47,7 @@ export function Sidebar({ page, onGo, onSearch }: { page: Page; onGo: (p: Page) 
         <Item label={PAGE_TITLES.library} icon={<I.Library size={18} />} active={page === 'library'} onClick={() => onGo('library')} />
         <div className="relative my-1 flex h-[30px] items-center">
           <span className="sq-rail-line absolute left-3.5 h-px w-5 bg-line" />
-          <span className="sq-rail-label font-label pl-3.5 text-[11px] tracking-[0.16em] whitespace-nowrap text-ink-3">БЫСТРЫЙ ДОСТУП</span>
+          <span className="sq-rail-label font-label pl-3.5 text-[11px] tracking-[0.16em] whitespace-nowrap text-ink-3" style={preset === 'ribs' ? { fontSize: 14, letterSpacing: 0 } : undefined}>{preset === 'ribs' ? 'Быстрый доступ' : 'БЫСТРЫЙ ДОСТУП'}</span>
         </div>
         <Item label={PAGE_TITLES.history} icon={<I.History size={18} />} active={page === 'history'} onClick={() => onGo('history')} />
         <div className="flex-1" />

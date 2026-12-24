@@ -5,10 +5,16 @@
 .sq-panel { position: relative; isolation: isolate; }
 :root[data-preset='classic'] .sq-panel { border-radius: 24px; border: 1px solid color-mix(in srgb, var(--color-fade) 10%, transparent); background: color-mix(in srgb, var(--color-surface) 50%, transparent); backdrop-filter: blur(12px); }
 :root[data-preset='gothic'] .sq-panel { border-radius: 0; background: rgba(0, 0, 0, .9); border: 1px solid #474747; box-shadow: inset 0 0 0 3px #000, inset 0 0 0 4px #242424; }
-:root[data-preset='cute'] .sq-panel { background: var(--color-ornament); clip-path: var(--sq-px4); }
-:root[data-preset='cute'] .sq-panel::before { content: ''; position: absolute; inset: 2px; z-index: -1; background: var(--color-surface); clip-path: var(--sq-px3); }
+/* Creepy cute: the stepped outline is drawn by two layers behind the content. The panel itself must not be clipped: the menus
+   that open out of it (the sleep timer of the player bar) would be cut off at its edge. */
+:root[data-preset='cute'] .sq-panel { background: none; box-shadow: none; }
+:root[data-preset='cute'] .sq-panel::after { content: ''; position: absolute; inset: 0; z-index: -2; background: var(--color-ornament); clip-path: var(--sq-px4); pointer-events: none; }
+:root[data-preset='cute'] .sq-panel::before { content: ''; position: absolute; inset: 2px; z-index: -1; background: var(--color-surface); clip-path: var(--sq-px3); pointer-events: none; }
 :root[data-preset='y2k'] .sq-panel { border-radius: 18px; border: 2px solid var(--color-ornament); background: linear-gradient(180deg, rgba(220, 235, 255, .7), rgba(255, 255, 255, .88) 50%), #fff; box-shadow: 0 6px 14px rgba(31, 79, 216, .12); }
 :root[data-preset='glitch'] .sq-panel { border-radius: 4px; border: 1px solid color-mix(in srgb, var(--color-accent) 55%, transparent); background: color-mix(in srgb, var(--color-surface) 90%, transparent); box-shadow: 0 0 14px color-mix(in srgb, var(--color-accent-2) 35%, transparent); }
+/* the queue screen floats over the page: (almost) solid, so the page does not show through its rows */
+:root[data-preset='classic'] .sq-queue.sq-panel { background: color-mix(in srgb, var(--color-surface) 95%, transparent); }
+:root[data-preset='glitch'] .sq-queue.sq-panel { background: color-mix(in srgb, var(--color-surface) 97%, transparent); }
 
 /* ---------- buttons ---------- */
 .sq-btn { position: relative; isolation: isolate; display: inline-flex; align-items: center; justify-content: center; gap: .5rem; cursor: pointer; transition: transform .12s ease, background-color .12s, color .12s, box-shadow .12s; white-space: nowrap; }
@@ -141,3 +147,23 @@
 :root[data-preset='y2k'] .sq-play { color: #fff; border: 1px solid rgba(11, 58, 158, .55); background: linear-gradient(180deg, rgba(255, 255, 255, .75), rgba(255, 255, 255, .1) 52%, transparent 52%), linear-gradient(180deg, color-mix(in srgb, var(--color-accent) 78%, #fff), var(--color-accent)); box-shadow: 0 3px 6px color-mix(in srgb, var(--color-accent) 35%, transparent); }
 :root[data-preset='glitch'] .sq-play { box-shadow: -2px 0 0 var(--color-accent-2), 0 0 12px color-mix(in srgb, var(--color-accent) 60%, transparent); }
 @media (prefers-reduced-motion: reduce) { :root[data-preset='cute'] .sq-play::after { animation: none; } }
+
+/* ---------- the plain looks: black, white, grey ----------
+   They are drawn with the shapes of «Классика» (data-preset='classic'); data-plain takes the glass, glow and tint away. */
+:root[data-plain] .sq-panel, :root[data-plain] .sq-queue.sq-panel { background: var(--color-surface); border-color: var(--color-line); backdrop-filter: none; }
+:root[data-plain] .sq-btn-primary { box-shadow: none; }
+:root[data-plain] .sq-halo::after { display: none; }
+:root[data-plain] [class*='shadow-accent'] { --tw-shadow-color: rgba(0, 0, 0, .22); }
+:root[data-plain] .sq-tab[aria-selected='true'] { background: var(--color-accent); color: var(--color-on-accent); }
+:root[data-plain] .sq-nav-pill { background: color-mix(in srgb, var(--color-fade) 12%, transparent); box-shadow: none; }
+:root[data-plain] .sq-search { background: var(--color-surface); border-color: var(--color-line); }
+:root[data-plain] .sq-rail { border-right-color: var(--color-line); }
+:root[data-plain='white'] .sq-rail:hover, :root[data-plain='white'] .sq-rail:focus-within { box-shadow: 8px 0 24px rgba(0, 0, 0, .12); }
+:root[data-plain='white'] .sq-panel { box-shadow: none; }
+/* the knob of a switch must not melt into a white track */
+:root[data-plain] [role='switch'][aria-checked='true'] > span { background: var(--color-on-accent); }
+/* messages: the pale red, yellow and green of the dark looks cannot be read on white */
+:root[data-plain='white'] .text-red-300 { color: #b3261e; }
+:root[data-plain='white'] .text-amber-300 { color: #7a5200; }
+:root[data-plain='white'] .text-emerald-300 { color: #1a7048; }
+:root[data-plain='white'] .bg-emerald-300 { background: #1a7048; }

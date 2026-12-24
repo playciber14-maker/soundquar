@@ -52,6 +52,7 @@ struct WindowSnapshot {
                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                          colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
         rep.size = size
+        XRayView.snapshot = true; defer { XRayView.snapshot = false }      // its Metal layers are not in the picture otherwise
         view.cacheDisplay(in: view.bounds, to: rep)
         return rep
     }

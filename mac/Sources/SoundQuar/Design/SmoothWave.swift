@@ -254,7 +254,7 @@ struct SmoothWaveSeekBar: NSViewRepresentable {
     }
 
     func updateNSView(_ v: SmoothWaveView, context: Context) {
-        v.gothic = SQDesign.preset == .gothic
+        v.gothic = SQDesign.look == .gothic
         v.bars = bars
         v.accent = NSColor(accent)
         v.rest = NSColor(Palette.ink.opacity(0.2))

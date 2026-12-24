@@ -37,11 +37,25 @@ enum Palette {
     static var ornament: Color { Color(hex: SQDesign.tokens.ornament) }
     /// A decorative colour (genre bars, dots, tags). Gothic turns it into a grey of similar lightness.
     static func tone(_ hex: UInt32, opacity: Double = 1) -> Color {
+        // the light table: the pale status colours of the dark presets would fade away on it
+        if SQDesign.look == .ribs, let dark = [0x6ee7b7: 0x1a7048, 0xfcd34d: 0x7d5200, 0xc4b5fd: 0x2f4450][hex] as UInt32? { return Color(hex: dark, opacity: opacity) }
+        // white: the pale status colours would fade away on it
+        if SQDesign.preset == .white, let dark = [0x6ee7b7: 0x1a7048, 0xfcd34d: 0x7a5200, 0xc4b5fd: 0x484848][hex] as UInt32? { return Color(hex: dark, opacity: opacity) }
         guard SQDesign.monochromeArt else { return Color(hex: hex, opacity: opacity) }
         let r = Double((hex >> 16) & 255), g = Double((hex >> 8) & 255), b = Double(hex & 255)
         let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
         return Color(white: 0.42 + 0.55 * luma, opacity: opacity)
     }
+    /// The i-th colour of a chart (genre bars and their dots). The plain presets step from the text colour to the panel.
+    static func bar(_ i: Int, _ colors: [UInt32]) -> Color {
+        guard SQDesign.plain else { return tone(colors[i % colors.count]) }
+        let steps = [0.92, 0.70, 0.52, 0.37, 0.24], t = SQDesign.tokens, k = steps[i % steps.count]
+        return Color(white: (Double(t.textPrimary & 255) * k + Double(t.surface & 255) * (1 - k)) / 255)
+    }
+    /// The text of an error on the page: pale red on the dark presets, deep red on the light ones.
+    static var alarm: Color { Color(hex: SQDesign.tokens.light ? 0xb3261e : 0xfca5a5) }
+    /// A shadow under a panel or a cover: on the plain white one the usual depth would look like dirt.
+    static func shade(_ opacity: Double) -> Color { .black.opacity(SQDesign.preset == .white ? opacity * 0.35 : opacity) }
     /// White over dark presets, black over the light one (faint lines, hovers, fills).
     static var ink: Color { Color(hex: SQDesign.tokens.ink) }
     /// Blood red for small creepy cute details.

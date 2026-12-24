@@ -4,13 +4,14 @@ import type { PlayerStore } from '../lib/store';
 import { artworkSized } from '../lib/models';
 import { useDesign } from './design';
 import { useHidden, useReduceMotion } from './LiveBackdrop';
+import { isPlain } from '../lib/design';
 
 /** Writes the loudness of the playing track into --sq-pulse (and --sq-flash for the corner flashes) about 10 times a second.
  *  The page itself is not redrawn: only CSS variables change. */
 export function useMusicPulse(store: PlayerStore, waveformFor: (trackUrl: string) => Promise<number[]>) {
-  const { effects } = useDesign();
+  const { effects, preset } = useDesign();
   const reduce = useReduceMotion(), hidden = useHidden();
-  const mode = motionMode(effects, reduce, hidden);
+  const mode = preset === 'ribs' || isPlain(preset) ? 'off' : motionMode(effects, reduce, hidden);      // nothing glows on the light table and on a plain colour
   useEffect(() => {
     const root = document.documentElement;
     const set = (level: number) => { root.style.setProperty('--sq-pulse', level.toFixed(3)); root.style.setProperty('--sq-flash', flashLevel(level).toFixed(3)); };
