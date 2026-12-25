@@ -71,6 +71,8 @@ struct LikeButton: View {
     }
 }
 
+private func key(_ s: TrackState) -> String { s.trackURL?.absoluteString ?? s.title }
+
 private struct TrackNames: View {
     let state: TrackState
     let size: CGFloat
@@ -102,7 +104,6 @@ private struct RibsNames: View {
         }
         .frame(maxWidth: width, alignment: alignment == .center ? .center : .leading)
         .opacity(state.skipping ? 0.4 : 1)
-        .help(title)
     }
 }
 
@@ -222,24 +223,31 @@ struct MiniPlayerCard: View {
             }
             if SQDesign.look == .ribs, !XRayEngine.unavailable {
                 // the record on a lit pane, the title in pencil
-                RecordView(clock: player.clock, bars: ambience.bars, liked: s.liked, track: s.trackURL?.absoluteString ?? "")
+                RecordView(clock: player.clock, flow: player.flow, bars: ambience.bars, liked: s.liked, track: s.trackURL?.absoluteString ?? "")
                     .frame(width: 264, height: 264).padding(8).frame(maxWidth: .infinity).background(Color(hex: RibsColor.lamp))
-                RibsNames(state: s, size: 34, width: 324, alignment: .center)
+                FlowSwap(player.flow, key: key(s)) { RibsNames(state: s, size: 34, width: 324, alignment: .center) }.help(s.title)
             } else {
-                ArtworkView(url: Artwork.sized(s.artworkURL, "t500x500"), radius: SQDesign.look == .gothic ? 1 : SQDesign.look == .ribs ? 4 : 18)
+                ArtworkView(url: Artwork.sized(s.artworkURL, "t500x500"), radius: SQDesign.look == .gothic ? 1 : SQDesign.look == .ribs ? 4 : 18, flow: player.flow)
                     .frame(width: 248, height: 248)
                     .pulseGlow(accent, radius: 30)
-                TrackNames(state: s, size: 19, alignment: .center).frame(maxWidth: .infinity)
+                FlowSwap(player.flow, key: key(s)) { TrackNames(state: s, size: 19, alignment: .center).frame(maxWidth: .infinity) }
             }
-            LayoutIsland { PlayerProgressRow(clock: player.clock, bars: ambience.bars, accent: accent) { player.seek(to: $0) } }
+            LayoutIsland { PlayerProgressRow(clock: player.clock, flow: player.flow, bars: ambience.bars, accent: accent) { player.seek(to: $0) } }
                 .frame(height: 30)
-            HStack(spacing: 16) {
-                LikeButton(liked: s.liked, accent: accent) { player.toggleLike() }
-                    .disabled(!s.canLike).opacity(s.canLike ? 1 : 0.35)
-                IconControl(symbol: "backward.fill", size: 16) { player.send(.previous) }.help("Предыдущий трек")
-                PlayButton(playing: s.playing, accent: accent) { player.send(.toggle) }
-                IconControl(symbol: "forward.fill", size: 16) { player.send(.next) }.help("Следующий трек")
-                SleepButton(sleep: player.sleep, canEndWithTrack: s.hasTrack && s.duration > 0, accent: accent)
+            // Play stays in the middle, whatever stands on the sides
+            ZStack {
+                HStack(spacing: 16) {
+                    IconControl(symbol: "backward.fill", size: 16) { player.send(.previous) }.help("Предыдущий трек")
+                    PlayButton(playing: s.playing, accent: accent) { player.send(.toggle) }
+                    IconControl(symbol: "forward.fill", size: 16) { player.send(.next) }.help("Следующий трек")
+                }
+                HStack(spacing: 4) {
+                    LikeButton(liked: s.liked, accent: accent) { player.toggleLike() }
+                        .disabled(!s.canLike).opacity(s.canLike ? 1 : 0.35)
+                    AddPlayingButton(queue: player.queue, book: player.trackActions.playlists)
+                    Spacer()
+                    SleepButton(sleep: player.sleep, canEndWithTrack: s.hasTrack && s.duration > 0, accent: accent)
+                }
             }
             .disabled(!s.hasTrack)
         }
@@ -276,13 +284,13 @@ private struct PointerWatch: NSViewRepresentable {
 /// Thin progress line with the times, the only part of the small window that redraws every second.
 private struct MiniProgress: View {
     @ObservedObject var clock: PlaybackClock
+    let flow: TrackFlow
     let accent: Color
     let seek: (Double) -> Void
     var body: some View {
         HStack(spacing: 6) {
             time(clock.position)
-            ProgressTrack(fraction: clock.duration > 0 ? min(1, max(0, clock.position / clock.duration)) : 0,
-                          accent: accent, enabled: clock.duration > 0, onSeek: seek)
+            SmoothWaveSeekBar(clock: clock, flow: flow, bars: [], accent: accent, style: .line, onSeek: seek).frame(height: 16)
             time(clock.duration)
         }
     }
@@ -316,7 +324,7 @@ struct MiniPlayerWindowView: View {
     private var ribs: some View {
         let s = player.state, accent = theme.effectiveAccent
         return HStack(spacing: 0) {
-            RecordView(clock: player.clock, bars: ambience.bars, liked: s.liked, track: s.trackURL?.absoluteString ?? "")
+            RecordView(clock: player.clock, flow: player.flow, bars: ambience.bars, liked: s.liked, track: s.trackURL?.absoluteString ?? "")
                 .frame(width: 104, height: 104)
                 .frame(width: 114, height: MiniPlayer.size.height - 4).background(Color(hex: RibsColor.lamp))
                 .contentShape(Rectangle())
@@ -324,7 +332,10 @@ struct MiniPlayerWindowView: View {
                 .help("Двойной клик: открыть SoundQuar")
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top, spacing: 2) {
-                    RibsNames(state: s, size: 25, width: over || AppMode.preview ? 164 : 206).frame(maxWidth: .infinity, alignment: .leading)
+                    FlowSwap(player.flow, key: key(s)) {
+                        RibsNames(state: s, size: 25, width: over || AppMode.preview ? 164 : 206).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .help(s.title)
                     if over || AppMode.preview {
                         corner("macwindow", "Вернуться в SoundQuar") { mini.backToMain() }
                         corner("xmark", "Закрыть") { mini.closeWindow() }
@@ -343,7 +354,7 @@ struct MiniPlayerWindowView: View {
                 }
                 .disabled(!s.hasTrack)
                 .frame(height: 32)
-                SpineSeekBar(clock: player.clock, bars: ambience.bars) { player.seek(to: $0) }.frame(height: 25)
+                SpineSeekBar(clock: player.clock, flow: player.flow, bars: ambience.bars) { player.seek(to: $0) }.frame(height: 25)
             }
             .padding(.leading, 9).padding(.trailing, 10).padding(.top, 2).padding(.bottom, 5)
             .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(hex: RibsColor.rail))
@@ -357,19 +368,19 @@ struct MiniPlayerWindowView: View {
     private var standard: some View {
         let s = player.state, accent = theme.effectiveAccent
         return HStack(spacing: 12) {
-            ArtworkView(url: Artwork.sized(s.artworkURL, "t200x200"), radius: SQDesign.look == .gothic ? 1 : SQDesign.look == .ribs ? 4 : 10)
+            ArtworkView(url: Artwork.sized(s.artworkURL, "t200x200"), radius: SQDesign.look == .gothic ? 1 : SQDesign.look == .ribs ? 4 : 10, flow: player.flow)
                 .frame(width: 88, height: 88)
                 .onTapGesture(count: 2) { mini.backToMain() }
                 .help("Двойной клик: открыть SoundQuar")
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .top, spacing: 2) {
-                    TrackNames(state: s, size: 13.5).frame(maxWidth: .infinity, alignment: .leading)
+                    FlowSwap(player.flow, key: key(s)) { TrackNames(state: s, size: 13.5).frame(maxWidth: .infinity, alignment: .leading) }
                     if over || AppMode.preview {
                         corner("macwindow", "Вернуться в SoundQuar") { mini.backToMain() }
                         corner("xmark", "Закрыть") { mini.closeWindow() }
                     }
                 }
-                MiniProgress(clock: player.clock, accent: accent) { player.seek(to: $0) }
+                MiniProgress(clock: player.clock, flow: player.flow, accent: accent) { player.seek(to: $0) }
                 HStack(spacing: 4) {
                     LikeButton(liked: s.liked, accent: accent, size: 13) { player.toggleLike() }
                         .disabled(!s.canLike).opacity(s.canLike ? 1 : 0.35)

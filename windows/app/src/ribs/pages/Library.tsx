@@ -9,6 +9,8 @@ import { FRESH } from '../../lib/models';
 import { siteOpen } from '../../lib/tauri';
 import { useDesign } from '../../ui/design';
 import * as I from '../../ui/icons';
+import { NewPlaylistButton } from '../../ui/NewPlaylist';
+import { usePlaylistBook } from '../../ui/TrackMenu';
 import { RibsArtistCard, RibsPlaylistCard, RibsTrackCard, RibsTrackRow, artistCardHeight, playlistCardHeight, trackCardHeight, TRACK_ROW } from '../cards';
 import { DividerTabs } from '../controls';
 import { handStyle } from '../hand';
@@ -171,6 +173,7 @@ function Overview({ s, loading, player, isPlaying }: { s: Snapshot; loading: boo
 }
 
 function Shelf({ s, tab, width, player, isPlaying, onOpen, onPlayList }: { s: Snapshot; tab: LibraryTab; width: number; player: PlayerStore; isPlaying: (t: Track) => boolean; onOpen: (p: PlaylistItem) => void; onPlayList: (p: PlaylistItem) => void }) {
+  const book = usePlaylistBook();
   const lists = (items: PlaylistItem[], album = false) => (
     <ShelfGrid items={items} width={width} size={album ? 176 : 240} gap={album ? 44 : 40} most={album ? 200 : 270} down={34} height={(z) => playlistCardHeight(z, album)} keyOf={(p) => p.id}>
       {(p, z) => <RibsPlaylistCard item={{ ...p, by: p.ownerName, locked: !p.isPublic }} size={z} onOpen={() => onOpen(p)} onPlay={() => onPlayList(p)} />}
@@ -185,9 +188,9 @@ function Shelf({ s, tab, width, player, isPlaying, onOpen, onPlayList }: { s: Sn
   );
   if (tab === 'playlists') return (
     <div className="flex flex-col gap-4">
-      {s.ownPlaylists.length > 0 && <><FilmTitle title="Ваши плейлисты" count={s.ownPlaylists.length} /><div className="pb-[26px]">{lists(s.ownPlaylists)}</div></>}
+      <div className="flex items-center justify-between gap-3"><FilmTitle title="Ваши плейлисты" count={s.ownPlaylists.length || undefined} />{book && <NewPlaylistButton book={book} />}</div>
+      {s.ownPlaylists.length > 0 ? <div className="pb-[26px]">{lists(s.ownPlaylists)}</div> : <Words>Своих плейлистов пока нет.</Words>}
       {s.likedPlaylists.length > 0 && <><FilmTitle title="Любимые плейлисты" count={s.likedPlaylists.length} />{lists(s.likedPlaylists)}</>}
-      {s.ownPlaylists.length + s.likedPlaylists.length === 0 && <Words>Плейлистов пока нет.</Words>}
     </div>
   );
   if (tab === 'albums') return s.likedAlbums.length > 0 ? lists(s.likedAlbums, true) : <Words>Любимых альбомов пока нет.</Words>;

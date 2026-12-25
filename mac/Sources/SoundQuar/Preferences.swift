@@ -46,6 +46,12 @@ enum Prefs {
         set { d.set(newValue, forKey: "updateChecks") }
     }
 
+    /// "Access to SoundCloud": the choice in Settings and what helped last time (Access/AccessMemory). nil: never started yet.
+    static var access: String? {
+        get { d.string(forKey: "siteAccess") }
+        set { d.set(newValue, forKey: "siteAccess") }
+    }
+
     /// Discord Application ID (not a secret): the built-in one (`DiscordConfig`), unless an older version saved the user's
     /// own one (no longer editable in the app) or CUMULUS_DISCORD_APP_ID gives one.
     static var discordClientID: String {

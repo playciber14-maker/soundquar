@@ -7,6 +7,8 @@ final class TrackQueueActions {
     private weak var player: NowPlayingBridge?
     init(player: NowPlayingBridge) { self.player = player }
     func enqueue(_ t: Track, next: Bool) { player?.enqueue(t, next: next) }
+    /// The user's own playlists (0.14.0): "Добавить в плейлист" of the same menus. Nil in previews of single parts.
+    var playlists: PlaylistBook?
 }
 
 private struct TrackQueueKey: EnvironmentKey { static let defaultValue: TrackQueueActions? = nil }
@@ -17,7 +19,7 @@ extension EnvironmentValues {
     }
 }
 
-/// The right-click menu of a track card or row: "Играть следующим" and "В очередь" (as in Music on the Mac). Nothing
+/// The right-click menu of a track card or row: "Играть следующим", "В очередь" and "Добавить в плейлист". Nothing
 /// where no player is handed down (previews of single parts).
 struct TrackQueueMenu: ViewModifier {
     let track: Track
@@ -28,6 +30,7 @@ struct TrackQueueMenu: ViewModifier {
             content.contextMenu {
                 Button { actions.enqueue(track, next: true) } label: { Label("Играть следующим", systemImage: "text.line.first.and.arrowtriangle.forward") }
                 Button { actions.enqueue(track, next: false) } label: { Label("В очередь", systemImage: "text.append") }
+                if let book = actions.playlists { Divider(); AddToPlaylistMenu(track: track, book: book) }
             }
         } else {
             content
@@ -129,13 +132,13 @@ struct QueuePanel: View {
             List {
                 if let cur = queue.current {
                     sectionTitle("Сейчас играет")
-                    QueueRow(entry: cur, isCurrent: true, accent: accent, onPlay: {}, onRemove: nil)
+                    QueueRow(entry: cur, isCurrent: true, accent: accent, book: player.trackActions.playlists, onPlay: {}, onRemove: nil)
                         .moveDisabled(true)
                         .listRowStyle()
                 }
                 sectionTitle(up.isEmpty ? "Дальше ничего нет" : "Далее")
                 ForEach(Array(up.enumerated()), id: \.element.id) { i, e in
-                    QueueRow(entry: e, isCurrent: false, accent: accent, relatedStart: i == firstRelated,
+                    QueueRow(entry: e, isCurrent: false, accent: accent, relatedStart: i == firstRelated, book: player.trackActions.playlists,
                              onPlay: { player.playQueued(entry: e.id) },
                              onRemove: { player.removeQueued(entry: e.id) })
                         .listRowStyle()
@@ -231,6 +234,7 @@ struct QueueRow: View {
     let accent: Color
     /// The first of the similar tracks ("continue after the list"): a line above it says so.
     var relatedStart = false
+    var book: PlaylistBook?
     let onPlay: () -> Void
     let onRemove: (() -> Void)?
     @State private var hover = false
@@ -283,6 +287,7 @@ struct QueueRow: View {
                 Button("Играть сейчас", action: onPlay)
                 if let onRemove { Button("Убрать из очереди", action: onRemove) }
             }
+            if let book { AddToPlaylistMenu(track: entry.track, book: book) }
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isCurrent ? [.isSelected] : [.isButton])

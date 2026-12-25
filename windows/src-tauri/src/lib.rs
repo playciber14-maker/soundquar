@@ -412,7 +412,7 @@ pub fn run() {
         .manage(updater::PendingUpdate::default())
         // Updates (updater.rs): the address and the public key are in tauri.conf.json → plugins.updater
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![sq_post, site_call, set_close_to_tray, media_update, discord_update, discord_config, site_style, custom_css_read, custom_css_write, reveal_file, play_diag, api_log_set, engine::engine_load, engine::engine_crossfade, engine::engine_play, engine::engine_pause, engine::engine_seek, engine::engine_volume, engine::engine_stop, mini_open, mini_close, mini_back, mini_config, site_eval, site_navigate, site_show, updater::update_check, updater::update_install, access::access_status, access::access_mode, access::access_restart])
+        .invoke_handler(tauri::generate_handler![sq_post, site_call, set_close_to_tray, media_update, discord_update, discord_config, site_style, custom_css_read, custom_css_write, reveal_file, play_diag, api_log_set, engine::engine_load, engine::engine_crossfade, engine::engine_stay, engine::engine_play, engine::engine_pause, engine::engine_seek, engine::engine_volume, engine::engine_stop, mini_open, mini_close, mini_back, mini_config, site_eval, site_navigate, site_show, updater::update_check, updater::update_install, access::access_status, access::access_mode, access::access_restart])
         .setup(|app| {
             access::start(app.handle());
             create_main_window(app.handle())?;

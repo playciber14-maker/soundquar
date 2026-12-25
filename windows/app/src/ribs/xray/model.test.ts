@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { XRayModel, filmPlaces, heights, stretch, vertebrae } from './model';
+import { XRayModel, filmPlaces, heights, stretch, sweepFraction, vertebrae } from './model';
 import parts from './parts.json';
 import { SCENE, SCENES, recordPose, scenePose, sceneSet, PART_FLOATS } from './pose';
 
@@ -91,5 +91,34 @@ describe('skeletons', () => {
         expect(a.missing).toEqual([]); a.data.forEach((v, i) => expect(b.data[i]).toBeCloseTo(v, 3)); expect(moves).toBe(true);
       }
     }
+  });
+});
+
+describe('another track comes', () => {
+  const lit = (m: XRayModel, a: number, b: number) => { const n = m.spine.n; return m.spine.lit.filter((v, j) => (j + 0.5) / n > a && (j + 0.5) / n < b && v > 0.5).length; };
+  test('behind the beam the new song, before it the end of the old one', () => {
+    const m = table(); m.setBars(bars); m.report(200); run(m, 1);
+    const old = [...m.spine.amp];
+    m.beginSweep(); m.newTrack(); m.setBars(bars.map((v) => 1.2 - v)); m.report(0);
+    m.sweepTo(0.5, 3); run(m, 1.2);
+    expect(lit(m, 0.08, 0.5)).toBe(0);
+    expect(lit(m, 0.5, 0.9)).toBeGreaterThan(20);
+    const n = m.spine.n, k = Math.floor(n * 0.8);
+    expect(m.spine.amp[k]).toBeCloseTo(old[k], 2);
+    expect(Math.abs(m.spine.amp.slice(2, n >> 1).reduce((x, v, i) => x + Math.abs(v - old[i + 2]), 0))).toBeGreaterThan(1);
+    expect(m.quick).toBe(true);
+    m.sweepTo(1, 6); run(m, 1.2);
+    expect(m.sweep).toBe(null); expect(lit(m, 0.08, 1)).toBe(0);
+  });
+  test('the old song goes on to its end meanwhile', () => {
+    const m = table(); m.report(205); run(m, 1);
+    m.beginSweep(); m.newTrack();
+    expect(sweepFraction(m.sweep!)).toBeCloseTo(205 / 217, 3);
+    m.sweepTo(0.4, 6); expect(sweepFraction(m.sweep!)).toBeCloseTo(211 / 217, 3);
+    m.sweepTo(0.9, 40); expect(sweepFraction(m.sweep!)).toBe(1);
+  });
+  test('a still table and an unknown song have no beam', () => {
+    const m = table(); m.motion = 'still'; m.beginSweep(); expect(m.sweep).toBe(null);
+    const e = new XRayModel(true, true); e.beginSweep(); expect(e.sweep).toBe(null);
   });
 });

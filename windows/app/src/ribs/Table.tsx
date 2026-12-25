@@ -1,11 +1,12 @@
 // The top of Home in "На рёбрах": a light table with the playing track cut on an X-ray, the next tracks hanging as films and
 // the spine to seek along (Mac: Pages/RibsTable.swift). The moving pictures are one canvas (xray/); words and buttons lie over it.
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import type { PlayerStore } from '../lib/store';
 import type { Track } from '../lib/models';
 import { formatTime } from '../lib/player';
 import { siteOpen } from '../lib/tauri';
 import { useDesign } from '../ui/design';
+import { useReduceMotion } from '../ui/LiveBackdrop';
 import { useWaveform } from '../ui/useWaveform';
 import * as I from '../ui/icons';
 import { HAND, PLAIN, fitTitle, handStyle, lineOf, titleHeight, useHandFont } from './hand';
@@ -33,6 +34,28 @@ export function PencilTitle({ text, size, width, id }: { text: string; size: num
       {f.lines.map((s, i) => <span key={i} className="block overflow-hidden text-ellipsis whitespace-nowrap" style={{ marginTop: i ? -f.size * 0.3 : 0, padding: '0 8px', marginLeft: -8, marginRight: -8 }}>{s}{i + 1 < f.lines.length ? ' ' : ''}</span>)}
       <PencilLine width={Math.max(60, f.width * 0.86)} thick={(5 * size) / 92} seed={([...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 97, 0)) + 3} style={{ marginLeft: 6, marginTop: f.lines.length > 1 ? 2 : -f.size * 0.13 }} />
     </h1>
+  );
+}
+
+/** The artist under the title: comes in with a new title, not when the page opens. */
+function Artist({ id, name, style }: { id: string; name: string; style: CSSProperties }) {
+  const first = useRef(id), again = first.current !== id;
+  if (again) first.current = '';
+  return <div key={id} title={name} className={`truncate text-ornament ${again ? 'sq-by' : ''}`} style={style}>{name}</div>;
+}
+
+/** Another track: the old words are rubbed out while the new ones are being written. */
+function Rubbed({ id, children }: { id: string; children: ReactNode }) {
+  const { effects } = useDesign(), reduce = useReduceMotion();
+  const last = useRef({ id, words: children }), [old, setOld] = useState<{ id: string; n: number; words: ReactNode } | null>(null);
+  let now = old;
+  if (last.current.id !== id) { now = effects === 'off' || reduce ? null : { id, n: (old?.n ?? 0) + 1, words: last.current.words }; setOld(now); }
+  last.current = { id, words: children };
+  return (
+    <div className="relative">
+      {children}
+      {now && <div key={now.n} aria-hidden className="sq-rubbed pointer-events-none absolute inset-x-0 top-0 select-none" onAnimationEnd={(e) => { if (e.target === e.currentTarget) setOld(null); }}>{now.words}</div>}
+    </div>
   );
 }
 
@@ -83,10 +106,10 @@ export function RibsTable({ player, view, waveformFor, mixTracks, hasMix, loadin
     <section ref={box} aria-label="Сейчас на столе" className="relative overflow-hidden" style={{ height: l.height, background: 'var(--color-content-top)' }}>
       {width > 0 && <>
         <div className="absolute z-[1]" style={{ left: l.titleX, top: l.titleY - 0.16 * l.titleSize }}>
-          {track ? <>
+          {track ? <Rubbed id={track.id}>
             <PencilTitle text={name} size={l.titleSize} width={l.titleWidth} id={track.id} />
-            <div className="truncate text-ornament" title={track.artist} style={{ ...handStyle(track.artist, l.artistSize), lineHeight: `${l.artistSize * 1.26}px`, marginTop: 6 * l.u, paddingLeft: 8 * l.u, width: l.titleWidth }}>{track.artist}</div>
-          </> : <p className="pt-5 text-[17px] text-ink-2" style={{ width: l.titleWidth }}>{loading ? 'Собираю ваш поток…' : 'Персональный микс SoundCloud не найден в ваших подборках.'}</p>}
+            <Artist id={track.id} name={track.artist} style={{ ...handStyle(track.artist, l.artistSize), lineHeight: `${l.artistSize * 1.26}px`, marginTop: 6 * l.u, paddingLeft: 8 * l.u, width: l.titleWidth }} />
+          </Rubbed> : <p className="pt-5 text-[17px] text-ink-2" style={{ width: l.titleWidth }}>{loading ? 'Собираю ваш поток…' : 'Персональный микс SoundCloud не найден в ваших подборках.'}</p>}
         </div>
         <div className="absolute z-[1] flex items-center gap-1" style={{ left: l.titleX + 6 * l.u, top: l.actionsY }}>
           <button type="button" onClick={onSwim} disabled={view.starting || (!hasMix && !first)} className="sq-btn sq-btn-primary flex items-center gap-2 px-5 py-2.5 text-[15px] whitespace-nowrap disabled:opacity-60"><I.Play size={15} fill />{view.starting ? 'Запускаю…' : 'Плыть по течению'}</button>

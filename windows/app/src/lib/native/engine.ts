@@ -10,6 +10,8 @@ export interface EnginePort {
   load(url: string, startAt: number, autoplay: boolean): Promise<void>;
   /** The next track starts under the end of the current one and the current one fades out (the engine decides when). Rejects when it cannot: the current track is then untouched. */
   crossfade(url: string, seconds: number): Promise<void>;
+  /** The next track of a crossfade is not wanted after all: the current one plays on. False: the next one is already heard, nothing changed. */
+  stay(): Promise<boolean>;
   play(): Promise<void>;
   pause(): Promise<void>;
   seek(seconds: number): Promise<void>;
@@ -26,13 +28,15 @@ export function isEngineEvent(x: unknown): x is EngineEvent {
 }
 
 export function tauriEngine(): EnginePort {
-  const call = async (name: string, args: Record<string, unknown> = {}) => {
+  const ask = async (name: string, args: Record<string, unknown> = {}) => {
     const { invoke } = await import('@tauri-apps/api/core');
-    await invoke(name, args);
+    return invoke(name, args);
   };
+  const call = async (name: string, args: Record<string, unknown> = {}) => { await ask(name, args); };
   return {
     load: (url, startAt, autoplay) => call('engine_load', { url, startAt, autoplay }),
     crossfade: (url, seconds) => call('engine_crossfade', { url, seconds }),
+    stay: async () => (await ask('engine_stay')) === true,
     play: () => call('engine_play'),
     pause: () => call('engine_pause'),
     seek: (seconds) => call('engine_seek', { seconds }),

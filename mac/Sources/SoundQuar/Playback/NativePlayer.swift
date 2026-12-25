@@ -269,7 +269,7 @@ final class NativePlayer: NSObject {
 
     /// Opens one stream and waits until AVPlayer says it is ready or has failed.
     private func open(_ url: URL, _ gen: Int) async -> Bool {
-        let item = AVPlayerItem(url: url)
+        let item = AVPlayerItem(url: Net.stream(url))
         dropItem()
         player.replaceCurrentItem(with: item)
         player.volume = Float(volume * gain)

@@ -1,4 +1,6 @@
 // Invented data for browser previews (no Tauri, no network): names and numbers are made up.
+import { ApiError } from './api';
+import type { PlaylistSite } from './playlist-writer';
 import { fingerprint } from './genres';
 import { favoriteArtists, monthStats, type Artist, type HistoryEntry, type PlaylistItem, type Track } from './models';
 import type { LibrarySnapshot } from './library';
@@ -16,7 +18,7 @@ const DAY = 86_400_000;
 const number = (k: string) => (typeof location === 'undefined' ? NaN : Number(new URLSearchParams(location.search).get(k) ?? NaN));
 const asked = (k: string) => typeof location !== 'undefined' && new URLSearchParams(location.search).has(k);
 /** An invented cover: two colours, circles and stripes. */
-function art(seed: number): string | null {
+export function art(seed: number): string | null {
   if (!asked('covers') || seed % 9 === 4) return null;                    // some have none, as in life
   const r = (k: number) => { const v = Math.sin(seed * 12.9898 + k * 78.233) * 43758.5453; return v - Math.floor(v); }, h = Math.floor(r(1) * 360), c = (d: number, l: number) => `hsl(${(h + d) % 360} ${40 + Math.floor(r(2) * 45)}% ${l}%)`;
   const shapes = Array.from({ length: 5 }, (_, i) => (i % 2 ? `<rect x="${r(i + 9) * 260}" y="${r(i + 3) * 300}" width="${30 + r(i) * 160}" height="${12 + r(i + 5) * 60}" fill="${c(160 + i * 20, 62)}" opacity=".75"/>` : `<circle cx="${r(i + 7) * 300}" cy="${r(i + 4) * 300}" r="${24 + r(i + 2) * 90}" fill="${c(40 * i, 30 + i * 12)}" opacity=".8"/>`)).join('');
@@ -121,4 +123,24 @@ export async function previewSearch(q: string, kind: 'tracks' | 'playlists' | 'a
     id: 4000 + i, title: NAMES[(i * 3) % NAMES.length], user: user(i), duration: (150 + ((i * 41) % 200)) * 1000, artwork_url: art(i + 200), permalink_url: `https://soundcloud.com/example-${i % 8}/found-${i}`,
     playback_count: 900 * (i + 1), likes_count: 60 * (i + 1), track_count: 8 + i, is_album: kind === 'albums', set_type: kind === 'albums' ? 'album' : '', tracks: [],
   }));
+}
+
+/** The invented account's playlists take what is put into them (nothing leaves the page). ?slow: the answers come after 3 s;
+ *  ?refuse: every write is refused. */
+export function previewPlaylistSite(own: () => PlaylistItem[]): PlaylistSite {
+  const lists = new Map<number, number[]>();
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, asked('slow') ? 3000 : ms));
+  const listOf = (id: number) => lists.get(id) ?? Array.from({ length: own().find((p) => p.id === id)?.trackCount ?? 0 }, (_, i) => 700_000 + id * 1000 + i);
+  return {
+    me: async () => 1,
+    read: async (id) => { await wait(120); const l = listOf(id); return { user_id: 1, track_count: l.length, tracks: l.map((x) => ({ id: x })) }; },
+    create: async (title, isPrivate, tracks) => {
+      await wait(400);
+      if (asked('refuse')) throw new ApiError('http_403');
+      const id = 90 + lists.size;
+      lists.set(id, tracks);
+      return { id, title, public: !isPrivate, track_count: tracks.length, user_id: 1, user: { id: 1, username: 'Me' } };
+    },
+    write: async (id, tracks) => { await wait(200); if (asked('refuse')) throw new ApiError('http_403'); lists.set(id, tracks); },
+  };
 }

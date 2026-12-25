@@ -151,3 +151,36 @@ describe('PlaylistModel', () => {
   });
 });
 
+
+describe('a track added in the app', () => {
+  const song = (id: number) => parsePlaylistDetail({ tracks: [trackJson(id)] }, ref())!.full[0];
+  test('is at the end of the open page, once; the length follows', async () => {
+    site.routes.set('/playlists/77', () => listJson(3, 3));
+    await model.open(ref());
+    model.noteAdded(song(200), 77); model.noteAdded(song(200), 77); model.noteAdded(song(201), 44);
+    const v = model.getView();
+    expect(v.rows.map((r) => r.track.id)).toEqual([1, 2, 3, 200]);
+    expect([v.total, v.remaining, v.info!.durationMs]).toEqual([4, 0, 123456 + 200_000]);
+  });
+  test('is there when a page opened earlier is opened again', async () => {
+    site.routes.set('/playlists/77', () => listJson(3, 3));
+    site.routes.set('/playlists/78', () => listJson(2, 2));
+    await model.open(ref()); await model.open(ref({ id: '78' }));
+    model.noteAdded(song(200), 77);
+    expect(model.getView().rows.map((r) => r.track.id)).toEqual([1, 2]);
+    await model.open(ref());
+    expect(model.getView().rows.map((r) => r.track.id)).toEqual([1, 2, 3, 200]);
+  });
+  test('a page that was being read just now is read anew', async () => {
+    site.routes.set('/playlists/77', () => listJson(3, 3));
+    site.held.add('/playlists/77');
+    const first = model.open(ref());
+    await new Promise((r) => setTimeout(r, 0));
+    model.noteAdded(song(4), 77);
+    site.routes.set('/playlists/77', () => listJson(4, 4));
+    site.release();
+    await first; await new Promise((r) => setTimeout(r, 5));
+    expect(model.getView().rows.map((r) => r.track.id)).toEqual([1, 2, 3, 4]);
+    expect(site.count('/playlists/77')).toBe(2);
+  });
+});

@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${SQ_VERSION:-0.12.0}"
+VERSION="${SQ_VERSION:-0.14.0}"
 BUNDLE_ID="${SQ_BUNDLE_ID:-com.local.soundquar}"
 OUT="${SQ_OUT:-build}"
 if [ "${SQ_TEST_BUILD:-0}" = "1" ]; then

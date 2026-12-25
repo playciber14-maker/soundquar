@@ -103,7 +103,7 @@
     return res.ok ? 'ok' : err('http_' + res.status);
   };
 
-  // The SECOND (and last) write: like / unlike a track, exactly like the site's own like button
+  // The SECOND write: like / unlike a track, exactly like the site's own like button
   // (PUT or DELETE /users/<my id>/track_likes/<track id>, no body; paths checked on 2026-12-04). It takes only two numbers
   // and a boolean; nothing else can be sent, and the session never leaves the page.
   window.__sqLike = async function (userId, trackId, on) {
@@ -119,6 +119,48 @@
         { method: on === true ? 'PUT' : 'DELETE', headers: auth.headers, credentials: 'include' });
     } catch (e) { return err('network'); }
     return res.ok ? 'ok' : err('http_' + res.status);
+  };
+
+  // The THIRD kind of write: the user's own playlists, exactly like the site's own "Add to playlist" window (its public code,
+  // 2026-12-25). A new one is POST /playlists; the tracks of one are PUT /playlists/<id> with the WHOLE list of track numbers
+  // (the site has no "add one"). Only a title, public or private, and up to 500 track numbers can be sent.
+  function trackNumbers(list) {
+    if (!Array.isArray(list) || list.length > 500) return null;
+    var out = list.map(Number), seen = {};
+    for (var i = 0; i < out.length; i++) {
+      if (!Number.isSafeInteger(out[i]) || out[i] <= 0 || seen[out[i]]) return null;
+      seen[out[i]] = true;
+    }
+    return out;
+  }
+  async function savePlaylist(method, path, playlist) {
+    if (!auth.clientId && !auth.headers.Authorization) return err('no_auth');
+    var url = new URL(path, 'https://' + API_HOST);
+    if (auth.appVersion) url.searchParams.set('app_version', auth.appVersion);
+    if (auth.appLocale) url.searchParams.set('app_locale', auth.appLocale);
+    var headers = {};
+    Object.keys(auth.headers).forEach(function (k) { headers[k] = auth.headers[k]; });
+    headers['Content-Type'] = 'application/json';
+    var res;
+    try {
+      res = await originalFetch.call(window, url.toString(),
+        { method: method, headers: headers, credentials: 'include', body: JSON.stringify({ playlist: playlist }) });
+    } catch (e) { return err('network'); }
+    if (!res.ok) return err('http_' + res.status);
+    try { return await res.text() || '{}'; } catch (e) { return '{}'; }
+  }
+  window.__sqNewPlaylist = async function (title, isPrivate, trackIds) {
+    title = String(title == null ? '' : title).trim();
+    var ids = trackNumbers(trackIds);
+    if (!title || title.length > 255) return err('bad_title');
+    if (!ids) return err('bad_id');
+    return await savePlaylist('POST', '/playlists', { title: title, sharing: isPrivate === false ? 'public' : 'private', tracks: ids });
+  };
+  window.__sqSetPlaylistTracks = async function (playlistId, trackIds) {
+    playlistId = Number(playlistId);
+    var ids = trackNumbers(trackIds);
+    if (!Number.isSafeInteger(playlistId) || playlistId <= 0 || !ids || !ids.length) return err('bad_id');
+    return await savePlaylist('PUT', '/playlists/' + playlistId, { tracks: ids });
   };
 
   // Only booleans, never the values themselves.

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-engine-stay"
+description = "Enables the engine_stay command without any pre-configured scope."
+commands.allow = ["engine_stay"]
+
+[[permission]]
+identifier = "deny-engine-stay"
+description = "Denies the engine_stay command without any pre-configured scope."
+commands.deny = ["engine_stay"]

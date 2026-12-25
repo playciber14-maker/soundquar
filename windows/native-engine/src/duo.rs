@@ -22,20 +22,22 @@ struct Pending {
 
 struct Shared {
     active: AtomicUsize,
-    /// Position and duration from the last event of each engine.
-    last: [Mutex<(f64, f64)>; 2],
+    /// The last event of each engine (the quiet one's too).
+    last: [Mutex<Option<Event>>; 2],
     /// A crossfade waiting for the new track's first sound.
     pending: Mutex<Option<Pending>>,
     on_event: Box<dyn Fn(Event) + Send + Sync>,
 }
 
 impl Shared {
+    fn last_of(&self, slot: usize) -> Option<Event> { self.last[slot].lock().ok().and_then(|l| l.clone()) }
+
     fn from_slot(&self, slot: usize, e: Event) {
-        if let Ok(mut l) = self.last[slot].lock() { *l = (e.position, e.duration); }
+        if let Ok(mut l) = self.last[slot].lock() { *l = Some(e.clone()); }
         if e.status == Status::Playing {
             let due = self.pending.lock().ok().and_then(|mut p| if p.as_ref().map(|x| x.incoming) == Some(slot) { p.take() } else { None });
             if let Some(p) = due {
-                let (pos, dur) = self.last[1 - slot].lock().map(|l| *l).unwrap_or((0.0, 0.0));
+                let (pos, dur) = self.last_of(1 - slot).map(|l| (l.position, l.duration)).unwrap_or((0.0, 0.0));
                 let remaining = if dur > 0.0 { (dur - pos).max(MIN_FADE_OUT) } else { p.seconds };
                 p.out.fade_out(p.seconds.min(remaining));
             }
@@ -55,7 +57,7 @@ pub struct Duo {
 
 impl Duo {
     pub fn new(fetcher: Arc<dyn Fetcher>, policy: RetryPolicy, make_sink: SinkFactory, on_event: impl Fn(Event) + Send + Sync + 'static) -> Duo {
-        let shared = Arc::new(Shared { active: AtomicUsize::new(0), last: [Mutex::new((0.0, 0.0)), Mutex::new((0.0, 0.0))], pending: Mutex::new(None), on_event: Box::new(on_event) });
+        let shared = Arc::new(Shared { active: AtomicUsize::new(0), last: [Mutex::new(None), Mutex::new(None)], pending: Mutex::new(None), on_event: Box::new(on_event) });
         Duo { shared, fetcher, policy, make_sink, slots: [None, None], volume: 1.0 }
     }
 
@@ -97,8 +99,28 @@ impl Duo {
         Ok(())
     }
 
-    /// Only the active engine plays on: an old one that was fading is not brought back.
-    pub fn play(&self) { if let Some(e) = &self.slots[self.active()] { e.play(); } }
+    /// The next track is not wanted after all: when nobody has heard it yet, it stops, the current one is the active one again and
+    /// plays on as if nothing had been. False when it already sounds (or nothing was on its way): then nothing changes.
+    pub fn stay(&self) -> bool {
+        let Some(p) = self.shared.pending.lock().ok().and_then(|mut p| p.take()) else { return false };
+        let old = 1 - p.incoming;
+        self.shared.active.store(old, Ordering::SeqCst);
+        if let Some(e) = &self.slots[p.incoming] { e.stop(); }
+        // what happened to it meanwhile and nobody was told
+        if let Some(e) = self.shared.last_of(old) { if !matches!(e.status, Status::Playing | Status::Paused) { (self.shared.on_event)(e); } }
+        true
+    }
+
+    /// Only the active engine plays on: an old one that was fading is not brought back. While the next track is still loading,
+    /// the old one is the one that is heard: it plays on too (unless it is over).
+    pub fn play(&self) {
+        let a = self.active();
+        let waiting = self.shared.pending.lock().map(|p| p.is_some()).unwrap_or(false);
+        if waiting && matches!(self.shared.last_of(1 - a).map(|e| e.status), Some(Status::Paused | Status::Playing | Status::Buffering)) {
+            if let Some(e) = &self.slots[1 - a] { e.play(); }
+        }
+        if let Some(e) = &self.slots[a] { e.play(); }
+    }
     pub fn pause(&self) { for e in self.slots.iter().flatten() { e.pause(); } }
     pub fn seek(&self, seconds: f64) { if let Some(e) = &self.slots[self.active()] { e.seek(seconds); } }
     pub fn set_volume(&mut self, v: f32) {

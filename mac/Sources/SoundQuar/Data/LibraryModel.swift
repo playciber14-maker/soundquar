@@ -106,6 +106,44 @@ final class LibraryModel: ObservableObject {
         }
     }
 
+    /// Playlists made and filled in the app since the last load: the site's list may show them a little later.
+    private var noted: [(at: Date, item: PlaylistItem)] = []
+
+    /// A playlist made in the app: first on the shelf at once, with the cover of its first track.
+    func noteCreated(_ p: PlaylistItem, first: Track?) {
+        var p = p
+        if p.artworkURL == nil { p.artworkURL = first?.artworkURL }
+        note(p)
+        ownPlaylists = [p] + ownPlaylists.filter { $0.id != p.id }
+    }
+
+    /// A track was put into an own playlist, which has `count` tracks now.
+    func noteAdded(_ t: Track, to id: Int, count: Int) {
+        guard let i = ownPlaylists.firstIndex(where: { $0.id == id }) else { return }
+        ownPlaylists[i].trackCount = count
+        if ownPlaylists[i].artworkURL == nil { ownPlaylists[i].artworkURL = t.artworkURL }
+        note(ownPlaylists[i])
+    }
+
+    private func note(_ p: PlaylistItem) { noted.removeAll { $0.item.id == p.id }; noted.append((Date(), p)) }
+
+    /// The loaded shelf with what was noted after `start` (a load that began earlier does not know it yet).
+    private func withNoted(_ own: [PlaylistItem], since start: Date) -> [PlaylistItem] {
+        noted.removeAll { $0.at < start }
+        return Self.merge(own, noted.map(\.item))
+    }
+
+    static func merge(_ own: [PlaylistItem], _ noted: [PlaylistItem]) -> [PlaylistItem] {
+        var out = own
+        for p in noted {
+            if let i = out.firstIndex(where: { $0.id == p.id }) {
+                out[i].trackCount = max(out[i].trackCount, p.trackCount)
+                if out[i].artworkURL == nil { out[i].artworkURL = p.artworkURL }
+            } else { out.insert(p, at: 0) }
+        }
+        return out
+    }
+
     func resolve(_ url: URL) async throws -> Track? { try await api.resolveTrack(url) }
 
     /// A random liked track (the site's autoplay then continues with similar music).
@@ -188,7 +226,7 @@ final class LibraryModel: ObservableObject {
                 func withCovers(_ list: [PlaylistItem]) -> [PlaylistItem] {
                     list.map { var p = $0; if p.artworkURL == nil, let u = covers[p.id] { p.artworkURL = u }; return p }
                 }
-                snap.ownPlaylists = withCovers(shelves.own)
+                snap.ownPlaylists = withNoted(withCovers(shelves.own), since: t0)
                 snap.likedPlaylists = withCovers(shelves.likedPlaylists)
                 snap.likedAlbums = withCovers(shelves.albums)
             } else {

@@ -3,9 +3,10 @@
 // back only commands from the short list below. The main window checks every command before it runs it.
 import { SLEEP_MINUTES, type SleepMode, type SleepView } from './sleep';
 import type { ClockState, KeyValue, PlayerView } from './store';
+import { TrackFlow, type FlowSource, type FlowState } from './flow';
 
 /** What the player controls need: PlayerStore in the main window, RemotePlayer in the small one. */
-export interface PlayerLike {
+export interface PlayerLike extends FlowSource {
   getView(): PlayerView;
   subscribeView(cb: () => void): () => void;
   getClock(): ClockState;
@@ -22,7 +23,7 @@ export interface PlayerLike {
   sleepCancel(): void;
 }
 
-export interface MiniSnapshot { view: PlayerView; clock: ClockState; sleep: SleepView; canSleepWithTrack: boolean }
+export interface MiniSnapshot { view: PlayerView; clock: ClockState; sleep: SleepView; canSleepWithTrack: boolean; flow: FlowState }
 
 export type MiniCommand =
   | { name: 'togglePlay' } | { name: 'next' } | { name: 'previous' } | { name: 'toggleLike' }
@@ -64,13 +65,13 @@ export function applyMiniCommand(p: PlayerLike, c: MiniCommand) {
 }
 
 export function snapshotOf(p: PlayerLike): MiniSnapshot {
-  return { view: p.getView(), clock: p.getClock(), sleep: p.getSleep(), canSleepWithTrack: p.canSleepWithTrack() };
+  return { view: p.getView(), clock: p.getClock(), sleep: p.getSleep(), canSleepWithTrack: p.canSleepWithTrack(), flow: p.getFlow() };
 }
 
-/** Sends a snapshot now and after every change of the view, the position report or the sleep timer. Returns the stop. */
+/** Sends a snapshot now and after every change of the view, the position report, the sleep timer or the transition. Returns the stop. */
 export function relaySnapshots(p: PlayerLike, send: (s: MiniSnapshot) => void): () => void {
   const push = () => send(snapshotOf(p));
-  const offs = [p.subscribeView(push), p.subscribeClock(push), p.subscribeSleep(push)];
+  const offs = [p.subscribeView(push), p.subscribeClock(push), p.subscribeSleep(push), p.subscribeFlow(push)];
   push();
   return () => offs.forEach((f) => f());
 }
@@ -82,17 +83,18 @@ export function parseMiniBars(x: unknown): MiniBars | null {
   const { url, bars } = x as Record<string, unknown>;
   return typeof url === 'string' && Array.isArray(bars) && bars.length <= 2000 && bars.every((v) => typeof v === 'number' && Number.isFinite(v)) ? { url, bars: bars as number[] } : null;
 }
-export function relayBars(p: Pick<PlayerLike, 'getView' | 'subscribeView'>, waveformFor: (url: string) => Promise<number[]>, send: (b: MiniBars) => void): () => void {
-  let url = '', stopped = false;
+/** The waveform of the playing track, and in time that of the one a crossfade brings (lib/flow.ts). */
+export function relayBars(p: Pick<PlayerLike, 'getView' | 'subscribeView'> & Partial<FlowSource>, waveformFor: (url: string) => Promise<number[]>, send: (b: MiniBars) => void): () => void {
+  let asked: string[] = [], stopped = false;
   const push = () => {
-    const now = p.getView().track.url;
-    if (now === url) return;
-    url = now;
-    if (now) waveformFor(now).then((bars) => { if (!stopped && url === now) send({ url: now, bars: bars.map((v) => Math.round(v * 100) / 100) }); }, () => undefined);
+    const now = [p.getView().track.url, p.getFlow?.().coming?.url ?? ''].filter(Boolean), fresh = now.filter((u, i) => !asked.includes(u) && now.indexOf(u) === i);
+    if (now[0] === asked[0] && fresh.length === 0) return;         // the announced one stays asked for until the track changes
+    asked = now;
+    for (const u of fresh) waveformFor(u).then((bars) => { if (!stopped && asked.includes(u)) send({ url: u, bars: bars.map((v) => Math.round(v * 100) / 100) }); }, () => undefined);
   };
-  const off = p.subscribeView(push);
+  const off = p.subscribeView(push), offFlow = p.subscribeFlow?.(() => { if (p.getFlow?.().coming) push(); });
   push();
-  return () => { stopped = true; off(); };
+  return () => { stopped = true; off(); offFlow?.(); };
 }
 
 /** The player as the small window sees it: the main window's snapshots in, commands out. */
@@ -102,6 +104,7 @@ export class RemotePlayer implements PlayerLike {
   private clock: ClockState = { position: 0, at: 0, duration: 0, playing: false };
   private sleep: SleepView = { mode: null, label: null };
   private canTrack = false;
+  private flow = new TrackFlow();
   private viewSubs = new Set<() => void>();
   private clockSubs = new Set<() => void>();
   private sleepSubs = new Set<() => void>();
@@ -114,6 +117,7 @@ export class RemotePlayer implements PlayerLike {
   receive(s: MiniSnapshot) {
     this.snap = s;
     this.canTrack = s.canSleepWithTrack;
+    if (JSON.stringify(s.flow) !== JSON.stringify(this.flow.getFlow())) this.flow.set(s.flow);       // before the track itself changes
     if (JSON.stringify(s.view) !== JSON.stringify(this.view)) { this.view = s.view; this.viewSubs.forEach((f) => f()); }
     const c = s.clock;
     if (c.position !== this.clock.position || c.at !== this.clock.at || c.duration !== this.clock.duration || c.playing !== this.clock.playing) {
@@ -125,6 +129,8 @@ export class RemotePlayer implements PlayerLike {
   getView = () => this.view;
   getClock = () => this.clock;
   getSleep = () => this.sleep;
+  getFlow = () => this.flow.getFlow();
+  subscribeFlow = (cb: () => void) => this.flow.subscribeFlow(cb);
   subscribeView = (cb: () => void) => { this.viewSubs.add(cb); return () => { this.viewSubs.delete(cb); }; };
   subscribeClock = (cb: () => void) => { this.clockSubs.add(cb); return () => { this.clockSubs.delete(cb); }; };
   subscribeSleep = (cb: () => void) => { this.sleepSubs.add(cb); return () => { this.sleepSubs.delete(cb); }; };

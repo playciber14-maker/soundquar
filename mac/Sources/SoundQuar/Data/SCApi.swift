@@ -9,6 +9,11 @@ final class SCApi {
     enum ApiError: LocalizedError {
         case webViewMissing, notReady, http(String), badResponse, timedOut
 
+        /// No answer came, so a change may have been made all the same.
+        var unsure: Bool {
+            switch self { case .timedOut, .badResponse: return true; case .http(let c): return c == "network"; default: return false }
+        }
+
         var errorDescription: String? {
             switch self {
             case .webViewMissing: return "Окно ещё не готово."
@@ -168,6 +173,19 @@ final class SCApi {
         if let data = text.data(using: .utf8), let d = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let code = d["__sqError"] as? String { throw code == "no_auth" ? ApiError.notReady : ApiError.http(code) }
         throw ApiError.http(String(text.prefix(40)))
+    }
+
+    /// One writing call of the page's bridge (`window.` + `expression`) with a time limit; its answer is JSON. An error of the
+    /// bridge (`{"__sqError": ...}`) is thrown.
+    func call(_ expression: String, _ arguments: [String: Any]) async throws -> Any {
+        guard let webView else { throw ApiError.webViewMissing }
+        return try await withLimit(seconds: 25) {
+            let result = try await webView.callAsyncJavaScript("return await window.\(expression);", arguments: arguments, in: nil, contentWorld: .page)
+            guard let text = result as? String, let data = text.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else { throw ApiError.badResponse }
+            if let code = (json as? [String: Any])?["__sqError"] as? String { throw code == "no_auth" ? ApiError.notReady : ApiError.http(code) }
+            return json
+        }
     }
 
     func playHistory(maxItems: Int = 500) async throws -> [HistoryEntry] {

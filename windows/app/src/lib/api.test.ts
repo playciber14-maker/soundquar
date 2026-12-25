@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { ApiClient, ApiError } from './api';
+import { ApiClient, ApiError, LIST_TIMEOUT_MS } from './api';
 import type { Transport } from './store';
 
 /** Plays the part of the site's page: answers apiGet in pieces, like bridge.js __sqFetch. */
@@ -180,5 +180,29 @@ describe('writes (the own player)', () => {
     page.answer = () => (++n < 3 ? { error: 'no_auth' } : 'ok');
     await api.write({ kind: 'like', userId: 5, trackId: 1, on: false });
     expect(page.calls).toHaveLength(3);
+  });
+});
+
+describe('writes', () => {
+  test('the shapes the Rust side lets through, and the answer', async () => {
+    page.answer = () => '{"id":5}';
+    expect(await api.write({ kind: 'newPlaylist', title: 'Ночь', isPrivate: true, tracks: [3, 1] })).toBe('{"id":5}');
+    await api.write({ kind: 'setTracks', playlistId: 44, tracks: [1, 2] });
+    await api.write({ kind: 'like', userId: 7, trackId: 9, on: false });
+    await api.write({ kind: 'play', trackId: 9 });
+    expect(page.calls.map((c) => [c.name, ...(c.args ?? []).slice(1)])).toEqual([
+      ['apiWrite', 'newPlaylist', 'Ночь', true, [3, 1]], ['apiWrite', 'setTracks', 44, [1, 2]], ['apiWrite', 'like', 7, 9, false], ['apiWrite', 'play', 9],
+    ]);
+  });
+  test('a playlist is waited for longer, and never written again by itself', async () => {
+    vi.useFakeTimers();
+    page.answer = () => null;
+    let code = '';
+    void api.write({ kind: 'setTracks', playlistId: 44, tracks: [1] }).catch((e: ApiError) => { code = e.code; });
+    await vi.advanceTimersByTimeAsync(LIST_TIMEOUT_MS - 100);
+    expect(code).toBe('');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(code).toBe('timeout');
+    expect(page.calls.length).toBe(1);
   });
 });

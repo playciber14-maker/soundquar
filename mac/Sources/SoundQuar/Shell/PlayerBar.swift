@@ -19,7 +19,7 @@ struct PlayerBar: View {
             ViewThatFits(in: .horizontal) { row(s, .full); row(s, .compact); row(s, .tight) }
 
             // its own layout root: its once-a-second change must not re-lay out the page under the bar
-            LayoutIsland { PlayerProgressRow(clock: player.clock, bars: ambience.bars, accent: accent) { player.seek(to: $0) } }
+            LayoutIsland { PlayerProgressRow(clock: player.clock, flow: player.flow, bars: ambience.bars, accent: accent) { player.seek(to: $0) } }
                 .frame(height: 30)
         }
         .padding(.horizontal, 22).padding(.vertical, 14)
@@ -32,22 +32,29 @@ struct PlayerBar: View {
     private func row(_ s: TrackState, _ fit: Fit) -> some View {
         let compact = fit != .full
         return HStack(spacing: compact ? 12 : 16) {
-            ArtworkView(url: Artwork.sized(s.artworkURL, "t200x200"), radius: SQDesign.look == .gothic ? 1 : SQDesign.look == .ribs ? 4 : 12)
+            ArtworkView(url: Artwork.sized(s.artworkURL, "t200x200"), radius: SQDesign.look == .gothic ? 1 : SQDesign.look == .ribs ? 4 : 12, flow: player.flow)
                 .frame(width: 52, height: 52)
                 .pulseGlow(accent, radius: 14)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(s.title).font(.sqDisplay(15, .semibold))
-                    .foregroundStyle(Palette.textPrimary).lineLimit(1)
-                Text(SQDesign.look == .gothic ? s.artist.uppercased() : s.artist)
-                    .font(SQDesign.look == .gothic ? .custom("Menlo", size: 11) : .sq(12.5))
-                    .foregroundStyle(Palette.textMuted).lineLimit(1)
+            let wide: CGFloat = fit == .full ? 200 : (fit == .compact ? 110 : 96)
+            FlowSwap(player.flow, key: s.trackURL?.absoluteString ?? s.title) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(s.title).font(.sqDisplay(15, .semibold))
+                        .foregroundStyle(Palette.textPrimary).lineLimit(1)
+                    Text(SQDesign.look == .gothic ? s.artist.uppercased() : s.artist)
+                        .font(SQDesign.look == .gothic ? .custom("Menlo", size: 11) : .sq(12.5))
+                        .foregroundStyle(Palette.textMuted).lineLimit(1)
+                }
+                .frame(width: wide, alignment: .leading)
             }
-            .frame(width: fit == .full ? 200 : (fit == .compact ? 110 : 96), alignment: .leading)
+            .frame(width: wide, alignment: .leading)
             .opacity(s.skipping ? 0.4 : 1)
             .animation(.easeOut(duration: 0.12), value: s.skipping)
 
-            if s.canLike { LikeButton(liked: s.liked, accent: accent) { player.toggleLike() } }
+            HStack(spacing: 2) {
+                if s.canLike { LikeButton(liked: s.liked, accent: accent) { player.toggleLike() } }
+                AddPlayingButton(queue: player.queue, book: player.trackActions.playlists)
+            }
 
             Spacer(minLength: 6)
 
@@ -235,46 +242,6 @@ struct IconControl: View {
     }
 }
 
-/// Progress bar; click or drag to seek. While dragging it shows where you are, and seeks on release.
-struct ProgressTrack: View {
-    let fraction: Double
-    let accent: Color
-    var enabled = false
-    var onSeek: (Double) -> Void = { _ in }
-    @State private var dragging: Double?
-    @State private var hover = false
-
-    var body: some View {
-        let shown = dragging ?? fraction
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Palette.ink.opacity(0.14)).frame(height: hover || dragging != nil ? 6 : 4)
-                Capsule().fill(accent).frame(width: max(4, geo.size.width * shown), height: hover || dragging != nil ? 6 : 4)
-                if enabled && (hover || dragging != nil) {
-                    Circle().fill(Color.white).frame(width: 12, height: 12)
-                        .shadow(color: .black.opacity(0.4), radius: 3)
-                        .offset(x: max(0, geo.size.width * shown - 6))
-                }
-            }
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { v in
-                    guard enabled, geo.size.width > 0 else { return }
-                    dragging = min(1, max(0, v.location.x / geo.size.width))
-                }
-                .onEnded { v in
-                    guard enabled, geo.size.width > 0 else { dragging = nil; return }
-                    onSeek(min(1, max(0, v.location.x / geo.size.width)))
-                    dragging = nil
-                })
-            .onHover { hover = $0 }
-        }
-        .frame(height: 16)
-        .animation(.easeOut(duration: 0.12), value: hover)
-    }
-}
-
 /// Horizontal volume slider from 0 to `maximum` (2 = 200%): changes live while dragging, saves when
 /// released. A tick marks 100%, the part above it is amber, and it snaps to 100% when close.
 struct VolumeSlider: View {
@@ -326,6 +293,7 @@ struct VolumeSlider: View {
 /// Time and waveform of the player bar: the only part that redraws every second while a track plays.
 struct PlayerProgressRow: View {
     @ObservedObject var clock: PlaybackClock
+    let flow: TrackFlow
     let bars: [Double]
     let accent: Color
     let seek: (Double) -> Void
@@ -334,13 +302,10 @@ struct PlayerProgressRow: View {
         HStack(spacing: 10) {
             Text(Clock.format(clock.position)).font(.sqMono(10.5)).monospacedDigit()
                 .foregroundStyle(Palette.textMuted).frame(width: 40, alignment: .trailing)
-            let fraction = clock.duration > 0 ? min(1, max(0, clock.position / clock.duration)) : 0
             if SQDesign.look == .ribs, !XRayEngine.unavailable {
-                SpineSeekBar(clock: clock, bars: bars, onSeek: seek).frame(height: 28)
-            } else if bars.isEmpty {
-                ProgressTrack(fraction: fraction, accent: accent, enabled: clock.duration > 0, onSeek: seek)
+                SpineSeekBar(clock: clock, flow: flow, bars: bars, onSeek: seek).frame(height: 28)
             } else {
-                SmoothWaveSeekBar(clock: clock, bars: bars, accent: accent, onSeek: seek).frame(height: 30)
+                SmoothWaveSeekBar(clock: clock, flow: flow, bars: bars, accent: accent, onSeek: seek).frame(height: 30)
             }
             Text(Clock.format(clock.duration)).font(.sqMono(10.5)).monospacedDigit()
                 .foregroundStyle(Palette.textMuted).frame(width: 40, alignment: .leading)

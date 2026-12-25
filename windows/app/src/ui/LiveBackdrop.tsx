@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { counts, motionMode, rnd, slowFactor, type Motion } from '../lib/backdrop';
+import type { Tint } from './useAmbience';
 import type { PresetId } from '../lib/design';
 import { onWindowSeen, windowSeen } from '../lib/seen';
 import { cornerThorns, tribalCorner, sparkle, butterfly } from '../lib/shapes';
@@ -236,20 +237,36 @@ function Glitch({ w, h, calm, slow }: { w: number; h: number; calm: boolean; slo
   );
 }
 
-function Classic({ w, h, slow, tint }: { w: number; h: number; slow: number; tint: string | null }) {
-  const cols = [tint ?? '180,76,240', '109,40,217', '219,39,119'];
+/** The glow in the cover's colour. Another colour comes in over the old one, which leaves meanwhile: only opacities move. */
+function TintedGlow({ tint, moves }: { tint: Tint; moves: boolean }) {
+  const [was, setWas] = useState<{ n: number; now: Tint; old: string | null }>({ n: 0, now: tint, old: null });
+  const own = '180,76,240', ball = (c: string): CSSProperties => ({ position: 'absolute', inset: 0, borderRadius: '50%', background: glowBall(c) });
+  let s = was;
+  if (was.now !== tint) { s = { n: was.n + 1, now: tint, old: moves && tint.seconds > 0 ? was.now.color ?? own : null }; setWas(s); }
+  const time = { animationDuration: sec(tint.seconds) };
+  return (
+    <div className="sq-glow" style={{ position: 'absolute', inset: 0 }}>
+      {s.old && <div key={`old ${s.n}`} className="sq-tint-out" style={{ ...ball(s.old), ...time }} onAnimationEnd={() => setWas((x) => (x.n === s.n ? { ...x, old: null } : x))} />}
+      <div key={`new ${s.n}`} className={s.old ? 'sq-tint-in' : undefined} style={{ ...ball(tint.color ?? own), ...(s.old ? time : {}) }} />
+    </div>
+  );
+}
+const glowBall = (c: string) => `radial-gradient(circle, rgba(${c},0.14), rgba(${c},0.05) 55%, rgba(${c},0))`;
+
+function Classic({ w, h, slow, tint, moves }: { w: number; h: number; slow: number; tint: Tint; moves: boolean }) {
   return (
     <>
-      {cols.map((c, i) => (
-        <div key={i} className={i === 0 ? 'sq-glow' : undefined} style={{ left: w * (0.2 + 0.3 * i) - Math.max(w, h) * 0.35, top: h * (0.25 + 0.2 * (i % 2)) - Math.max(w, h) * 0.35, width: Math.max(w, h) * 0.7, height: Math.max(w, h) * 0.7, borderRadius: '50%',
-          background: `radial-gradient(circle, rgba(${c},0.14), rgba(${c},0.05) 55%, rgba(${c},0))`, animation: `sqcloud ${sec(40 * slow)} ease-in-out ${sec(-i * 13)} infinite alternate`, willChange: 'transform' }} />
+      {[null, '109,40,217', '219,39,119'].map((c, i) => (
+        <div key={i} style={{ left: w * (0.2 + 0.3 * i) - Math.max(w, h) * 0.35, top: h * (0.25 + 0.2 * (i % 2)) - Math.max(w, h) * 0.35, width: Math.max(w, h) * 0.7, height: Math.max(w, h) * 0.7, borderRadius: '50%',
+          background: c ? glowBall(c) : undefined, animation: `sqcloud ${sec(40 * slow)} ease-in-out ${sec(-i * 13)} infinite alternate`, willChange: 'transform' }}>{!c && <TintedGlow tint={tint} moves={moves} />}</div>
       ))}
     </>
   );
 }
 
-/** The background of every page. `tint` is the playing cover's colour, "r,g,b" (Classic only). */
-export function LiveBackdrop({ tint = null }: { tint?: string | null }) {
+const OWN: Tint = { color: null, seconds: 0 };
+/** The background of every page. `tint` is the playing cover's colour (Classic only). */
+export function LiveBackdrop({ tint = OWN }: { tint?: Tint }) {
   const { preset, effects } = useDesign();
   const reduce = useReduceMotion(), hidden = useHidden();
   const mode: Motion = motionMode(effects, reduce, hidden);
@@ -269,8 +286,8 @@ export function LiveBackdrop({ tint = null }: { tint?: string | null }) {
   const calm = effects === 'calm', slow = slowFactor(calm);
   const layers = useMemo(() => {
     const p = { w: size.w, h: size.h, calm, slow };
-    const by: Record<PresetId, ReactNode> = { gothic: <Gothic {...p} />, cute: <Cute {...p} />, y2k: <Y2K {...p} />, glitch: <Glitch {...p} />, ribs: null, classic: <Classic {...p} tint={tint} />, black: null, white: null, gray: null };
+    const by: Record<PresetId, ReactNode> = { gothic: <Gothic {...p} />, cute: <Cute {...p} />, y2k: <Y2K {...p} />, glitch: <Glitch {...p} />, ribs: null, classic: <Classic {...p} tint={tint} moves={mode === 'run'} />, black: null, white: null, gray: null };
     return by[preset];
-  }, [preset, size.w, size.h, calm, slow, tint]);
+  }, [preset, size.w, size.h, calm, slow, tint, mode]);
   return <div ref={ref} className="sq-live" data-motion={mode} aria-hidden>{layers}</div>;
 }

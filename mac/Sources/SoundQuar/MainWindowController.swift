@@ -12,6 +12,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     let navigation = NavigationModel()
     let mini = MiniPlayer()
     let updates = UpdateController()
+    let access: SiteAccess
+    /// How the last load of the site's page ended (nil: still loading, or never asked for).
+    private var siteOpened: Bool?
+    private var siteAsked: WKNavigation?
+    /// The site has begun to answer since the last `load()`.
+    private var siteBegan = false
+    /// The page `load()` opens (the live check has its own).
+    var sitePage = WebViewFactory.homeURL
     private let apiLog = ApiDebugLog()
     let api = SCApi()
     lazy var library = LibraryModel(api: api)
@@ -24,7 +32,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private var popups: [NSWindow] = []
     private var pageWatch: AnyCancellable?
 
-    override init() {
+    /// `access`: the live check hands in its own (Access/AccessLive.swift).
+    init(access: SiteAccess? = nil) {
+        self.access = access ?? SiteAccess()
         let config = WebViewFactory.makeConfiguration()
         config.userContentController.add(nowPlaying, name: "cumulus")
         config.userContentController.add(apiLog, name: "cumulusdebug")
@@ -60,8 +70,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         navigation.attach(webView)
         navigation.playlists = playlist
         api.attach(to: webView)
+        nowPlaying.trackActions.playlists = PlaylistBook(api: api, library: library, page: playlist, player: nowPlaying)
         window.contentView = NSHostingView(rootView: RootView(
-            nav: navigation, theme: themes, webView: webView, api: api, library: library, catalog: catalog, home: home, playlist: playlist, player: nowPlaying, presence: nowPlaying.presence, mini: mini, updates: updates,
+            nav: navigation, theme: themes, webView: webView, api: api, library: library, catalog: catalog, home: home, playlist: playlist, player: nowPlaying, presence: nowPlaying.presence, mini: mini, updates: updates, access: self.access,
             motion: motion, ambience: ambience, pulse: pulse,
             onDiscordChange: { (NSApp.delegate as? AppDelegate)?.applyDiscordSettings() },
             onDebugChange: { [weak self] in
@@ -73,6 +84,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         motion.watch(window)
         ambience.waveformFor = { [weak self] url in await self?.waveformURL(for: url) }
         ambience.follow(nowPlaying)
+        nowPlaying.onUpcoming = { [weak self] t in self?.ambience.expect(t) }
         pulse.start(motion: motion, ambience: ambience)
         window.backgroundColor = NSColor(hex: SQDesign.tokens.sidebarBottom)
         webView.underPageBackgroundColor = NSColor(hex: SQDesign.tokens.contentBottom)
@@ -121,7 +133,32 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         return (try? await library.resolve(page))?.waveformURL
     }
 
-    func load() { webView.load(URLRequest(url: WebViewFactory.homeURL)) }
+    func load() { (siteOpened, siteBegan) = (nil, false); siteAsked = webView.load(URLRequest(url: sitePage)) }
+
+    /// Loads the page in the new way. While a connection of the old way hangs, WebKit makes a new page wait for it, until it is
+    /// about 5 seconds old (measured, 24.12.2026); so the page is asked for again until the site begins to answer.
+    private func loadAnew(_ gaps: [Double] = [2, 2, 2, 4, 8, 16]) {
+        load()
+        guard let gap = gaps.first else { return }
+        let asked = siteAsked
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(gap * 1_000_000_000))
+            guard let self, self.siteAsked === asked, !self.siteBegan, self.access.active else { return }
+            self.loadAnew(Array(gaps.dropFirst()))
+        }
+    }
+
+    /// Before `load()`: the way to SoundCloud is chosen before the first page asks for it.
+    func startAccess() {
+        access.onSwitch = { SiteAccess.switchApp($0) }
+        access.notice = { [weak self] in self?.nowPlaying.say($0, for: $1) }
+        // The page that is open stays; one that hangs in the old way or has failed is loaded again.
+        access.onReachable = { [weak self] in
+            guard let self, self.siteOpened != true, self.access.active || self.siteOpened == false else { return }
+            self.loadAnew()
+        }
+        access.start()
+    }
 
     func show() {
         window.makeKeyAndOrderFront(nil)
@@ -143,6 +180,15 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 }
 
 extension MainWindowController: WKNavigationDelegate {
+    func webView(_ w: WKWebView, didCommit navigation: WKNavigation!) { if w === webView { siteBegan = true } }
+    func webView(_ w: WKWebView, didFinish navigation: WKNavigation!) { if w === webView { siteOpened = true } }
+    func webView(_ w: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { siteFailed(w, navigation, error) }
+    func webView(_ w: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { siteFailed(w, navigation, error) }
+    private func siteFailed(_ w: WKWebView, _ navigation: WKNavigation?, _ error: Error) {
+        // "cancelled" is another page taking its place; an old load may also end after the new one has begun
+        if w === webView, siteOpened != true, navigation === siteAsked, (error as NSError).code != NSURLErrorCancelled { siteOpened = false }
+    }
+
     func webView(_ webView: WKWebView,
                  decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {

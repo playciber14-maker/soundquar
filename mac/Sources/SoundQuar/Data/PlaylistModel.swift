@@ -181,6 +181,7 @@ final class PlaylistModel: ObservableObject {
             let need = PlaylistParse.missing(ids: e.ids, loaded: Set(e.byId.keys))
             guard !need.isEmpty else { return }
             guard let got = try? await api.tracks(ids: need) else { return }
+            if let now = memory[id] { e = now }           // a track may have been added meanwhile
             for t in got { e.byId[t.id] = t }
             // Deleted or blocked tracks never come back: drop their ids so the loop ends.
             let returned = Set(got.map(\.id))
@@ -192,6 +193,21 @@ final class PlaylistModel: ObservableObject {
         }
     }
 
+    /// A track was put at the end of playlist `id` in the app: its page follows, open or not.
+    func noteAdded(_ t: Track, to id: Int) {
+        let key = String(id)
+        if var e = memory[key] {
+            guard !e.ids.contains(t.id) else { return }
+            e.ids.append(t.id)
+            e.byId[t.id] = t
+            if let d = e.durationMs { e.durationMs = d + t.durationMs }
+            memory[key] = e
+            if ref?.id == key, state == .ready { apply(e) }
+        } else if let ref, ref.id == key {
+            open(ref)                                       // it was being read just now, or could not be read: read it anew
+        }
+    }
+
     private func apply(_ e: Entry) {
         // Only the loaded prefix in order: a later batch never makes rows jump.
         var list: [Track] = []
@@ -200,6 +216,11 @@ final class PlaylistModel: ObservableObject {
         totalCount = max(e.ids.count, list.count)
         durationMs = e.durationMs ?? list.reduce(0) { $0 + $1.durationMs }
         if let l = e.likes { likes = l }
+    }
+
+    /// Puts a list into the memory (the self-test).
+    func remember(_ id: String, ids: [Int], tracks list: [Track]) {
+        memory[id] = Entry(ids: ids, byId: Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) }))
     }
 
     // MARK: Previews

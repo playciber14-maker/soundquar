@@ -12,6 +12,8 @@ import { Avatar } from '../ui/Avatar';
 import { Cover } from '../ui/art';
 import { Panel, PlaylistCard, Section, Strip, TrackCard, TrackRow, plural, MenuButton } from '../ui/common';
 import * as I from '../ui/icons';
+import { NewPlaylistButton } from '../ui/NewPlaylist';
+import { usePlaylistBook } from '../ui/TrackMenu';
 import { RibsLibrary } from '../ribs/pages/Library';
 
 const BAR_COLORS = ['#ef5350', '#f59e0b', '#b44cf0', '#6366f1', '#22c55e'];
@@ -42,6 +44,7 @@ export function LibraryPage({ model, player, view, onOpenPlaylist }: { model: Li
   const v = useSyncExternalStore(model.subscribe, model.getView);
   const { preset } = useDesign();
   const [tab, setTab] = useTab();
+  const book = usePlaylistBook();
   useEffect(() => { void model.loadIfNeeded(); }, [model]);
   const s = v.snapshot;
   const now = Date.now();
@@ -112,9 +115,8 @@ export function LibraryPage({ model, player, view, onOpenPlaylist }: { model: Li
           {tab === 'likes' && <LikesGrid tracks={s.likedPool} total={s.likedCount} play={play} isPlaying={isPlaying} />}
           {tab === 'playlists' && (
             <>
-              {s.ownPlaylists.length > 0 && <Section title="Ваши плейлисты" count={s.ownPlaylists.length}><Grid>{s.ownPlaylists.map((p) => <PlaylistCard key={p.id} item={p} onOpen={() => openPl(p)} onPlay={() => playPl(p)} />)}</Grid></Section>}
+              <Section title="Ваши плейлисты" count={s.ownPlaylists.length || undefined} extra={book && <NewPlaylistButton book={book} />}>{s.ownPlaylists.length === 0 ? <p className="text-ink-2">Своих плейлистов пока нет.</p> : <Grid>{s.ownPlaylists.map((p) => <PlaylistCard key={p.id} item={p} onOpen={() => openPl(p)} onPlay={() => playPl(p)} />)}</Grid>}</Section>
               {s.likedPlaylists.length > 0 && <Section title="Любимые плейлисты" count={s.likedPlaylists.length}><Grid>{s.likedPlaylists.map((p) => <PlaylistCard key={p.id} item={p} onOpen={() => openPl(p)} onPlay={() => playPl(p)} />)}</Grid></Section>}
-              {s.ownPlaylists.length + s.likedPlaylists.length === 0 && <p className="text-ink-2">Плейлистов пока нет.</p>}
             </>
           )}
           {tab === 'albums' && (s.likedAlbums.length ? <Grid>{s.likedAlbums.map((p) => <PlaylistCard key={p.id} item={p} onOpen={() => openPl(p)} onPlay={() => playPl(p)} />)}</Grid> : <p className="text-ink-2">Любимых альбомов пока нет.</p>)}

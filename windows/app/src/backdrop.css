@@ -39,6 +39,10 @@
 @keyframes sqshort { 0% { opacity: 0; } .15% { opacity: 1; transform: translateX(12px); } .5% { opacity: .2; transform: translateX(-8px); } .8% { opacity: 1; transform: translateX(0); } 1.3% { opacity: 0; } 100% { opacity: 0; } }
 @keyframes sqerror { 0% { opacity: 0; } .15% { opacity: 1; transform: translateX(8px); } .6% { opacity: .2; transform: translateX(0); } 1% { opacity: 1; } 1.8% { opacity: 1; transform: translateX(-6px); } 2.4% { opacity: .3; transform: translateX(0); } 2.8% { opacity: 0; } 100% { opacity: 0; } }
 @keyframes sqcopier { 0% { opacity: 0; } .2% { opacity: 1; transform: translate(var(--dx), 0); } .7% { opacity: 1; transform: translate(0, 6px); } 1.1% { opacity: .8; transform: translate(var(--dx), 2px); } 1.4% { opacity: 0; } 100% { opacity: 0; } }
+/* the cover's colour becomes the next one's (TintedGlow) */
+.sq-tint-in { animation: sq-tint 1.4s linear both; }
+.sq-tint-out { animation: sq-tint 1.4s linear reverse both; }
+@keyframes sq-tint { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .sq-live * { animation: none !important; } }
 
 /* a halo around the playing cover and the Play button, breathing with the music */

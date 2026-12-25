@@ -25,7 +25,7 @@ final class XRayView: NSView {
     var staticDuration = 0.0 { didSet { if staticDuration != oldValue { takeClock(force: false) } } }
     var ground = RibsColor.lamp { didSet { if ground != oldValue { wake() } } }
     var trackKey = "" { didSet { if trackKey != oldValue { if !oldValue.isEmpty { model.newTrack() }; holdUntil = 0; wake() } } }
-    var bars: [Double] = [] { didSet { if bars != oldValue { model.setBars(bars); renderer?.cut(bars); wake() } } }
+    var bars: [Double] = [] { didSet { if bars != oldValue { model.setBars(bars); if model.sweep == nil { renderer?.cut(bars) }; wake() } } }
     private(set) var next: [Next] = []
 
     private let metal = CAMetalLayer()
@@ -82,6 +82,57 @@ final class XRayView: NSView {
             guard let self else { return }
             self.clock = (p, d, pl); self.takeClock(force: false)
         }.store(in: &subs)
+    }
+
+    // Another track (0.14.0): a beam goes over the picture as long as the two tracks are mixed; the bones change behind it.
+    private weak var flow: TrackFlow?
+    private var run: FlowRun?
+
+    func bind(_ f: TrackFlow) {
+        flow = f
+        f.events.sink { [weak self] e in self?.take(e) }.store(in: &subs)
+    }
+
+    private func take(_ e: TrackFlow.Event) {
+        switch e {
+        case .began(let w):
+            endSweep()
+            guard live, let flow, model.duration > 0, model.motion != .still, Self.unseen || canBeSeen, let layer else { return }
+            model.beginSweep()
+            let r = spineRect(), stage = FlowStage(), g = CAGradientLayer(), s = w.seconds
+            let ray = NSColor(srgbRed: 0.92, green: 0.98, blue: 1, alpha: 1), run = FlowRun(w, clock: flow.clock, follows: true) { [weak self] _ in self?.endSweep() }
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            stage.frame = bounds; stage.masksToBounds = true
+            g.startPoint = CGPoint(x: 0, y: 0.5); g.endPoint = CGPoint(x: 1, y: 0.5)
+            g.colors = [0, 0.9, 0].map { ray.withAlphaComponent($0).cgColor }
+            g.bounds = CGRect(x: 0, y: 0, width: kind == .table ? 110 * plan.u : kind == .strip ? bounds.height * 2.2 : bounds.width * 0.24, height: bounds.height)
+            g.position = CGPoint(x: r.minX, y: bounds.midY)
+            FlowStage.move(g, "position.x", r.minX, r.maxX, over: s)
+            FlowStage.steps(g, "opacity", FlowStage.swell(sharp: 3), over: s)
+            stage.addSublayer(g); layer.insertSublayer(stage, above: metal)
+            run.add(stage); beam = stage
+            CATransaction.commit()
+            self.run = run
+            wake()
+        case .moved:
+            guard let run, let flow, run.wave.id == flow.wave?.id else { return }
+            run.seat(flow.clock); wake()
+        }
+    }
+    private var beam: FlowStage?
+
+    private func stepSweep() {
+        guard let s = model.sweep, let flow else { return }
+        let p = flow.progress
+        model.sweep(to: p, passed: p * (flow.wave?.seconds ?? 0))
+        renderer?.cut(bars, over: s.bars, p)
+    }
+    private func endSweep() {
+        run?.stop(); run = nil
+        beam?.removeFromSuperlayer(); beam = nil
+        guard model.sweep != nil else { return }
+        model.sweep(to: 1, passed: 0)
+        renderer?.cut(bars); wake()
     }
 
     private func takeClock(force: Bool) {
@@ -149,6 +200,7 @@ final class XRayView: NSView {
     private func frame(at t: Double) {
         guard canBeSeen else { sleep(); return }
         if timer != nil, last > 0, t - last < 1 / Double(rate) - 0.005 { return }
+        stepSweep()
         model.step(last > 0 ? min(0.05, max(0.001, t - last)) : 1.0 / 60)
         last = t
         drawFrame()
@@ -242,7 +294,10 @@ final class XRayView: NSView {
         }
         if kind == .strip {
             if model.duration > 0, let i = picture("mark", { Self.stroke(width: 2.6, height: self.bounds.height + 6) }) {
-                o.append(Mark(id: "mark", image: i.0, at: CGPoint(x: bounds.width * model.fraction - i.1.width / 2, y: -3), size: i.1, opacity: 1))
+                o.append(Mark(id: "mark", image: i.0, at: CGPoint(x: bounds.width * model.fraction - i.1.width / 2, y: -3), size: i.1, opacity: markIn))
+                if let s = model.sweep, markIn < 1 {
+                    o.append(Mark(id: "old mark", image: i.0, at: CGPoint(x: bounds.width * s.fraction - i.1.width / 2, y: -3), size: i.1, opacity: 1 - markIn))
+                }
             }
             return o
         }
@@ -271,11 +326,14 @@ final class XRayView: NSView {
         // the mark: a stroke of grease pencil, the time beside it
         let m = X(24 + model.fraction * 1232), top = l.spineY
         if model.duration > 0, let i = picture("mark\(Int(u * 100))", { Self.stroke(width: 5 * u, height: 118 * u) }) {
-            o.append(Mark(id: "mark", image: i.0, at: CGPoint(x: m - i.1.width / 2, y: top - 14 * u), size: i.1, opacity: 1))
+            o.append(Mark(id: "mark", image: i.0, at: CGPoint(x: m - i.1.width / 2, y: top - 14 * u), size: i.1, opacity: markIn))
+            if let s = model.sweep, markIn < 1 {
+                o.append(Mark(id: "old mark", image: i.0, at: CGPoint(x: X(24 + s.fraction * 1232) - i.1.width / 2, y: top - 14 * u), size: i.1, opacity: 1 - markIn))
+            }
             let time = Clock.format(model.t), size = max(21, 30 * u)
             if let t = picture("t" + time + "\(Int(size))", { Self.text(time, "Marck Script", size, RibsColor.pencil) }) {
                 let right = m + 12 * u + t.1.width > X(1256)
-                o.append(Mark(id: "time", image: t.0, at: CGPoint(x: right ? m - t.1.width - 8 * u : m + 12 * u, y: top - t.1.height + 2), size: t.1, opacity: 1))
+                o.append(Mark(id: "time", image: t.0, at: CGPoint(x: right ? m - t.1.width - 8 * u : m + 12 * u, y: top - t.1.height + 2), size: t.1, opacity: markIn))
             }
             let full = Clock.format(model.duration)
             if let t = picture("d" + full + "\(Int(size))", { Self.text(full, "Fira Sans Condensed", max(13.5, 16 * u), RibsColor.ink) }), m < X(1256) - t.1.width - 60 * u {
@@ -290,6 +348,8 @@ final class XRayView: NSView {
         }
         return o
     }
+    /// The mark of the new track comes in on the left while the old one goes out where it stood.
+    private var markIn: CGFloat { model.sweep.map { min(1, max(0, CGFloat(model.now - $0.began) / 0.5)) } ?? 1 }
     private var gone: [String: Next] = [:]            // captions of films that are flying away
 
     /// Small drawings, made once per content.
@@ -478,13 +538,14 @@ struct RibsLayout: Equatable {
 /// The spine as a seek bar (player bar, mini player).
 struct SpineSeekBar: NSViewRepresentable {
     let clock: PlaybackClock
+    let flow: TrackFlow
     let bars: [Double]
     var track = ""
     var ground = RibsColor.rail
     let onSeek: (Double) -> Void
     @AppStorage(Season.key) private var outfit = Season.Mode.season.rawValue
 
-    func makeNSView(context: Context) -> XRayView { let v = XRayView(kind: .strip); v.bind(clock); return v }
+    func makeNSView(context: Context) -> XRayView { let v = XRayView(kind: .strip); v.bind(clock); v.bind(flow); return v }
     func updateNSView(_ v: XRayView, context: Context) {
         v.model.newYear = Season.dressed(outfit)
         v.ground = ground; v.trackKey = track; v.bars = bars; v.onSeek = onSeek
@@ -494,13 +555,14 @@ struct SpineSeekBar: NSViewRepresentable {
 /// The record alone (mini player).
 struct RecordView: NSViewRepresentable {
     let clock: PlaybackClock
+    let flow: TrackFlow
     let bars: [Double]
     let liked: Bool
     var track = ""
     var ground = RibsColor.lamp
     @AppStorage(Season.key) private var outfit = Season.Mode.season.rawValue
 
-    func makeNSView(context: Context) -> XRayView { let v = XRayView(kind: .record); v.bind(clock); return v }
+    func makeNSView(context: Context) -> XRayView { let v = XRayView(kind: .record); v.bind(clock); v.bind(flow); return v }
     func updateNSView(_ v: XRayView, context: Context) {
         v.model.newYear = Season.dressed(outfit)
         v.ground = ground; v.trackKey = track; v.bars = bars; v.model.setLiked(liked); v.wake()
@@ -510,6 +572,7 @@ struct RecordView: NSViewRepresentable {
 /// Home's light table: the record, the next films, the spine.
 struct LightTable: NSViewRepresentable {
     let clock: PlaybackClock
+    let flow: TrackFlow
     let track: String
     let live: Bool, liked: Bool
     let duration: Double
@@ -520,7 +583,7 @@ struct LightTable: NSViewRepresentable {
     let onSeek: (Double) -> Void
     let onFilm: (String) -> Void
 
-    func makeNSView(context: Context) -> XRayView { let v = XRayView(kind: .table); v.bind(clock); return v }
+    func makeNSView(context: Context) -> XRayView { let v = XRayView(kind: .table); v.bind(clock); v.bind(flow); return v }
     func updateNSView(_ v: XRayView, context: Context) {
         v.model.newYear = newYear; v.words = words
         v.trackKey = track; v.live = live; v.staticDuration = duration; v.bars = bars

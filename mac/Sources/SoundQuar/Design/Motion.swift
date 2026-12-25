@@ -67,6 +67,7 @@ final class Ambience: ObservableObject {
 
     private var trackURL: URL?
     private var artworkURL: URL?
+    private var expected: [URL: URL] = [:]           // page of a track that comes next: its waveform
     private var sub: AnyCancellable?
     // Player position is reported once a second; between reports it is estimated from the clock.
     private var position: Double = 0
@@ -92,10 +93,23 @@ final class Ambience: ObservableObject {
             bars = []
             guard let page = s.trackURL else { return }
             Task {
-                let wave = await self.waveformFor?(page)
+                var wave = self.expected[page]
+                if wave == nil { wave = await self.waveformFor?(page) }
                 let b = await Waveform.load(wave, bars: 120)
                 if self.trackURL == page { self.bars = b }
             }
+        }
+    }
+
+    /// This track comes next: its cover, colour and waveform are fetched now, so that the change to it has its pictures at once.
+    func expect(_ t: Track) {
+        let big = Artwork.sized(t.artworkURL, "t500x500")
+        ImageCache.shared.prefetch([big, Artwork.sized(big, "t200x200")])
+        if expected.count > 20 { expected = [:] }
+        if let page = t.permalinkURL { expected[page] = t.waveformURL }
+        Task(priority: .utility) {
+            _ = await ArtworkTint.color(big)
+            _ = await Waveform.load(t.waveformURL, bars: 120)
         }
     }
 
@@ -127,7 +141,7 @@ enum ArtworkTint {
         let image: NSImage?
         if AppMode.preview, url.host == PreviewFixtures.host {
             image = PreviewFixtures.cover(url)
-        } else if url.host?.hasSuffix("sndcdn.com") == true, let (data, _) = try? await URLSession.shared.data(from: url) {
+        } else if url.host?.hasSuffix("sndcdn.com") == true, let (data, _) = try? await Net.data(from: url) {
             image = NSImage(data: data)
         } else { image = nil }
         guard let image, let c = average(image) else { return nil }

@@ -22,12 +22,16 @@ import { idbStore, MemoryStore } from './lib/cache';
 import { DataApi } from './lib/data';
 import { LibraryModel } from './lib/library';
 import { WaveformService } from './lib/waveform';
-import { previewCatalog, previewHome, previewPlaylist, previewSearch, previewSnapshot, previewWaveform } from './lib/preview';
+import { previewCatalog, previewHome, previewPlaylist, previewPlaylistSite, previewSearch, previewSnapshot, previewWaveform } from './lib/preview';
 import { PlaylistModel, type PlaylistRef } from './lib/playlist';
+import { PlaylistWriter, playlistSite } from './lib/playlist-writer';
+import { PlaylistBook } from './lib/playlist-book';
 import { CatalogModel, TrackPool } from './lib/catalog-model';
 import { HomeModel } from './lib/home';
 import { PlayerBar } from './ui/PlayerBar';
-import { QueuePanel, TrackMenuProvider } from './ui/QueuePanel';
+import { QueuePanel } from './ui/QueuePanel';
+import { AddPlayingButton, TrackMenuProvider } from './ui/TrackMenu';
+import { NewPlaylistOverlay } from './ui/NewPlaylist';
 import { TitleBar } from './ui/TitleBar';
 import { LiveBackdrop } from './ui/LiveBackdrop';
 import { SiteStyleSync } from './ui/SiteStyleSync';
@@ -44,6 +48,8 @@ import { HistoryPage } from './pages/History';
 import { CatalogPage } from './pages/Catalog';
 import { HomePage } from './pages/Home';
 import { PlaylistPage } from './pages/Playlist';
+
+const NO_PLAYLISTS: never[] = [];
 
 function makeTransport(api: () => ApiClient, holdsEnd: () => boolean): Transport {
   // the app's own player stands in front of the site transport: it plays everything; the site is only the way to its API
@@ -78,6 +84,15 @@ export function App() {
       catalog.showPreview(previewCatalog(Date.now(), snap));
       home.showPreview(previewHome(snap));
     }
+    // The user's own playlists: the menus, the "new playlist" card and the writes; the Library and an open playlist page follow.
+    const book = new PlaylistBook({
+      writer: new PlaylistWriter(real ? playlistSite(api, async () => (await data.me()).id) : previewPlaylistSite(() => library.getView().snapshot?.ownPlaylists ?? [])),
+      say: (text, seconds) => store.showNotice(text, seconds),
+      onAdded: (t, id, count) => { library.noteAdded(t, id, count); playlist.noteAdded(t, id); },
+      onCreated: (p, first) => library.noteCreated(p, first),
+      onUnsure: () => void library.refresh(),
+      onOpen: () => void library.loadIfNeeded(),
+    });
     const waves = new WaveformService(api);
     const waveformFor = real ? (u: string) => waves.get(u) : async (u: string) => previewWaveform(u.length);
     // Updates (lib/update.ts, updater.rs). A browser preview asks nothing; ?update shows an invented offer.
@@ -86,13 +101,20 @@ export function App() {
     // Access to SoundCloud (lib/access.ts, access.rs). ?access=<state> shows an invented state in a browser preview.
     const access = new AccessModel({ status: accessStatus, setMode: accessMode, restart: accessRestart, notice: (t, s) => store.showNotice(t, s), playing: () => store.getClock().playing });
     if (!real) { const q = new URLSearchParams(location.search); access.showPreview(q.get('access'), q.get('mode')); }
-    return { store, api, library, catalog, home, playlist, waveformFor, transport, updates, access };
+    return { store, api, library, catalog, home, playlist, book, waveformFor, transport, updates, access };
   }, []);
-  const { store, library, catalog, home, playlist, waveformFor, updates, access } = app;
+  const { store, library, catalog, home, playlist, book, waveformFor, updates, access } = app;
   useEffect(() => () => { app.store.dispose(); app.api.dispose(); if (app.transport instanceof NativeTransport) app.transport.dispose(); }, [app]);
   const view = useSyncExternalStore(store.subscribeView, store.getView);
   useMusicPulse(store, waveformFor);
-  const tint = useCoverTint(view.hasTrack ? view.track.artwork : '');
+  const tint = useCoverTint(view.hasTrack ? view.track.artwork : '', store);
+  // the waveform of the track that comes next is asked for ahead of time, so its wave has something to draw
+  useEffect(() => {
+    let url = '';
+    const ready = () => { const u = store.getFlow().coming?.url ?? ''; if (u && u !== url) void waveformFor(u).catch(() => undefined); url = u; };
+    ready();
+    return store.subscribeFlow(ready);
+  }, [store, waveformFor]);
   useEffect(() => (inTauri() ? syncMedia(store, (i) => { void mediaUpdate(i).catch(() => undefined); }) : undefined), [store]);
   useEffect(() => {
     if (!inTauri()) return undefined;
@@ -146,6 +168,7 @@ export function App() {
   // The Catalog's "from your taste" rows follow the Library's genre fingerprint (previews keep their invented rows).
   const lib = useSyncExternalStore(library.subscribe, library.getView);
   const snap = lib.snapshot;
+  useEffect(() => { book.follow(snap?.ownPlaylists ?? NO_PLAYLISTS, lib.state.kind === 'failed' ? 'failed' : snap && lib.state.kind === 'ready' ? 'ready' : 'loading'); }, [book, snap, lib.state.kind]);
   useEffect(() => {
     if (!inTauri() || !snap || lib.state.kind !== 'ready') return;
     void catalog.setFingerprint(snap.fingerprint, snap.profile.id);
@@ -194,6 +217,7 @@ export function App() {
 
   return (
     <MotionConfig reducedMotion="user">
+      <TrackMenuProvider store={store} book={book}>
       <div className="flex h-full flex-col">
         {(inTauri() || q.has('titlebar')) && <TitleBar />}
         <SiteStyleSync />
@@ -205,7 +229,6 @@ export function App() {
               store={store} canBack={nav.canBack} canForward={nav.canForward} onBack={walk(nav.back)} onForward={walk(nav.forward)}
               onReload={reload} onSearch={search} onUpload={() => void siteOpen('/upload')} inputRef={searchBox} updates={updates}
             />
-            <TrackMenuProvider store={store}>
             <main ref={main} className="relative z-[1] min-h-0 flex-1 overflow-y-auto" style={{ paddingBottom: view.hasTrack ? 144 : 0 }}>
               <AnimatePresence mode="wait" initial={false}>
                 <motion.div key={`${nav.at}:${nav.page}:${nav.playlist?.id ?? ''}`} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }} onAnimationStart={() => restore(nav.at)}>
@@ -219,13 +242,14 @@ export function App() {
                 </motion.div>
               </AnimatePresence>
             </main>
-            </TrackMenuProvider>
             <QueuePanel store={store} />
             <PlayerBar store={store} waveformFor={waveformFor} onMini={() => setCard(true)} />
           </div>
-          <MiniOverlay s={store} bars={cardBars} open={card} onClose={closeCard} onDetach={detach} />
+          <MiniOverlay s={store} bars={cardBars} plus={<AddPlayingButton s={store} icon={19} />} open={card} onClose={closeCard} onDetach={detach} />
+          <NewPlaylistOverlay book={book} />
         </div>
       </div>
+      </TrackMenuProvider>
     </MotionConfig>
   );
 }

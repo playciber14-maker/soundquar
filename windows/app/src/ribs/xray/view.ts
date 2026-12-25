@@ -1,5 +1,6 @@
 // A piece of the light table on the page (Mac: XRayView.swift): draws its model while something moves and sleeps otherwise.
 // Captions, clips, the red mark and the seek bar are ordinary elements that follow the same model.
+import { flowProgress, type FlowSource } from '../../lib/flow';
 import type { ClockState } from '../../lib/store';
 import { displayPosition, formatTime } from '../../lib/player';
 import { onWindowSeen, windowSeen } from '../../lib/seen';
@@ -8,13 +9,15 @@ import { RIBS } from '../film';
 import { line } from '../pencil';
 import { covered, currentPainter, forget, hush, isSeen, load, onPainter, preparePainter, setSeen, wake } from './engine';
 import { tableLayout, type TableLayout } from './layout';
-import { XRayModel, heights, type XRayMotion } from './model';
+import { XRayModel, heights, sweepFraction, type XRayMotion } from './model';
 import { SCENE, clamp } from './pose';
 import type { Stage } from './painter';
 
 export type Kind = 'table' | 'strip' | 'record';
 export interface Next { key: string; title: string; detail: string }
-export interface ClockSource { getClock(): ClockState; subscribeClock(cb: () => void): () => void }
+/** How deep the record is cut: louder places of the song leave brighter grooves. */
+const grooves = (bars: number[]) => heights(bars, 96).map((v) => [0.04, 0.07, 0.11, 0.17][Math.min(3, Math.floor(v * 3.999))]);
+export interface ClockSource extends Partial<FlowSource> { getClock(): ClockState; subscribeClock(cb: () => void): () => void }
 /** What the page tells the view; every change wakes it. */
 export interface ViewProps {
   clock: ClockSource; track: string; live: boolean; liked: boolean; duration: number; bars: number[];
@@ -61,7 +64,7 @@ export class XRayView {
   private last = 0; private awakeUntil = 0; private inView = true; private dead = false; private first = true;
   private dragging = false; private holdUntil = 0; private hint: number | null = null;
   private films = new Map<string, FilmMark>();
-  private bar: HTMLElement | null = null; private mark: SVGSVGElement | null = null; private topStar: SVGSVGElement | null = null;
+  private bar: HTMLElement | null = null; private mark: SVGSVGElement | null = null; private oldMark: SVGSVGElement | null = null; private topStar: SVGSVGElement | null = null;
   private time: HTMLElement | null = null; private full: HTMLElement | null = null; private hintText: HTMLElement | null = null;
   /** For checks: how many frames were drawn. */
   frames = 0;
@@ -86,13 +89,59 @@ export class XRayView {
     this.p = p;
     if (p.motion !== old.motion || this.first) this.tune();
     m.newYear = p.newYear; m.liked = p.liked;
-    if (p.clock !== old.clock) { this.offClock?.(); this.offClock = p.clock.subscribeClock(() => this.takeClock(false)); }
+    if (p.clock !== old.clock) {
+      this.offClock?.();
+      this.waveId = p.clock.getFlow?.().wave?.id ?? 0;
+      const a = p.clock.subscribeClock(() => this.takeClock(false)), b = p.clock.subscribeFlow?.(() => this.takeFlow());
+      this.offClock = () => { a(); b?.(); };
+    }
     if (p.track !== old.track) { if (old.track) m.newTrack(); this.holdUntil = 0; }
-    if (p.bars !== old.bars) { m.setBars(p.bars); this.groove = Float32Array.from(heights(p.bars, 96), (v) => [0.04, 0.07, 0.11, 0.17][Math.min(3, Math.floor(v * 3.999))]); }
+    if (p.bars !== old.bars) { m.setBars(p.bars); if (!m.sweep) this.groove = Float32Array.from(grooves(p.bars)); }
     if (p.next !== old.next) m.setFilms(p.next.map((n) => n.key));
     this.first = false;
     this.takeClock(p.live !== old.live || p.track !== old.track);
   }
+  // Another track (0.14.0, lib/flow.ts): a beam goes over the picture as long as the two tracks are mixed; the bones change behind it.
+  private waveId = 0; private swept = -1;
+  /** Told before the clock and the page know the new track: the old one is still in the model. */
+  private takeFlow() {
+    const w = this.p.clock.getFlow?.().wave, m = this.model;
+    if (w && w.id !== this.waveId) {
+      this.waveId = w.id;
+      this.endSweep();
+      if (this.p.live && this.inView && isSeen() && !this.under() && currentPainter()) { this.follow(); m.beginSweep(); }
+    }
+    if (m.sweep) this.poke();
+  }
+  private stepSweep() {
+    const s = this.model.sweep, f = this.p.clock.getFlow?.();
+    if (!s || !f) return;
+    const p = flowProgress(f, Date.now());
+    if (p >= 1) { this.endSweep(); return; }
+    this.model.sweepTo(p, p * (f.wave?.seconds ?? 0));
+    // the new cut goes from the rim inwards
+    const a = grooves(s.bars), b = grooves(this.p.bars), k = Math.floor(p * 96);
+    for (let i = 0; i < 96; i++) this.groove[i] = i < k ? b[i] : a[i];
+    this.swept = p;
+  }
+  private endSweep() {
+    this.swept = -1;
+    if (!this.model.sweep) return;
+    this.model.sweepTo(1, 0);
+    this.groove = Float32Array.from(grooves(this.p.bars));
+  }
+  private beam(g: CanvasRenderingContext2D, scale: number) {
+    const p = this.swept, l = this.kind === 'table' ? this.plan() : null;
+    if (p < 0) return;
+    const from = l ? l.ox + 24 * l.u : 0, wide = l ? 1232 * l.u : this.w, half = (l ? 110 * l.u : this.kind === 'strip' ? this.h * 2.2 : this.w * 0.24) / 2, x = from + wide * p;
+    const light = 0.9 * Math.min(1, 3 * Math.sin(Math.PI * p));
+    g.save(); g.scale(scale, scale);
+    const c = g.createLinearGradient(x - half, 0, x + half, 0);
+    c.addColorStop(0, 'rgba(235,250,255,0)'); c.addColorStop(0.5, `rgba(235,250,255,${light})`); c.addColorStop(1, 'rgba(235,250,255,0)');
+    g.fillStyle = c; g.fillRect(x - half, 0, half * 2, this.h);
+    g.restore();
+  }
+
   /** The wished motion, less on a computer that does not keep up. */
   private tune() { const painter = currentPainter(); this.model.motion = (painter && !painter.alive) || load.level >= 2 ? 'still' : this.p.motion; }
   private position() { const c = this.p.clock.getClock(); return displayPosition(c.position, c.at, Date.now(), c.playing, c.duration); }
@@ -133,10 +182,12 @@ export class XRayView {
     if (!this.inView || this.under()) { this.last = 0; return 0; }
     const m = this.model, c = this.p.clock.getClock(), playing = this.p.live && c.playing;
     if (m.motion === 'still') {
+      this.endSweep();
       if (this.p.live && !this.dragging) this.follow();
       m.settle(m.now < 1 ? 2 : 0.4); this.draw();
       return playing ? 1 : 0;
     }
+    this.stepSweep();
     m.step(this.last > 0 ? clamp((now - this.last) / 1000, 0.001, 0.05) : 1 / 60);
     if (playing) this.follow();
     this.last = now;
@@ -158,6 +209,7 @@ export class XRayView {
     const scale = Math.min(2, window.devicePixelRatio || 1), W = Math.round(this.w * scale), H = Math.round(this.h * scale);
     if (this.canvas.width !== W || this.canvas.height !== H) { this.canvas.width = W; this.canvas.height = H; }
     painter.paint(this.model, this.stage(), scale, this.groove, g);
+    this.beam(g, scale);
     this.frames++;
     this.placeMarks();
   }
@@ -171,9 +223,10 @@ export class XRayView {
       if (this.topStar) { show(this.topStar, m.newYear ? 1 : 0); size(this.topStar, r, r); place(this.topStar, this.w / 2 - r / 2, this.h / 2 - d / 2 + 36 * k - r / 2); }
       return;
     }
-    const has = m.duration > 0;
+    const has = m.duration > 0, s = m.sweep, came = s ? clamp((m.now - s.began) / 0.5) : 1;      // the new mark comes on the left, the old one goes out where it stood
     if (this.kind === 'strip') {
-      if (this.mark) { show(this.mark, has ? 1 : 0); size(this.mark, 6.2, this.h + 6); place(this.mark, this.w * m.fraction - 3.1, -3); }
+      if (this.mark) { show(this.mark, has ? came : 0); size(this.mark, 6.2, this.h + 6); place(this.mark, this.w * m.fraction - 3.1, -3); }
+      if (this.oldMark) { show(this.oldMark, s ? 1 - came : 0); if (s) { size(this.oldMark, 6.2, this.h + 6); place(this.oldMark, this.w * sweepFraction(s) - 3.1, -3); } }
       this.say(); return;
     }
     const l = this.plan(), u = l.u, X = (x: number) => l.ox + x * u;
@@ -198,12 +251,13 @@ export class XRayView {
     // the mark: a stroke of grease pencil, the time beside it
     const at = X(24 + m.fraction * 1232), top = l.spineY, big = Math.max(21, 30 * u), little = Math.max(13.5, 16 * u), right = X(1256);
     if (this.bar) { place(this.bar, X(24), top); size(this.bar, 1232 * u, 88 * u); }
-    if (this.mark) { show(this.mark, has ? 1 : 0); size(this.mark, 12 * u, 118 * u); place(this.mark, at - 6 * u, top - 14 * u); }
+    if (this.mark) { show(this.mark, has ? came : 0); size(this.mark, 12 * u, 118 * u); place(this.mark, at - 6 * u, top - 14 * u); }
+    if (this.oldMark) { show(this.oldMark, s ? 1 - came : 0); if (s) { size(this.oldMark, 12 * u, 118 * u); place(this.oldMark, X(24 + sweepFraction(s) * 1232) - 6 * u, top - 14 * u); } }
     if (this.time && this.full && this.hintText) {
       const now = formatTime(m.t), end = formatTime(m.duration);
       write(this.time, now); write(this.full, end); this.time.style.fontSize = `${big}px`; this.full.style.fontSize = this.hintText.style.fontSize = `${little}px`;
       const tw = now.length * big * 0.44 + 4, fw = end.length * little * 0.5 + 4, left = at + 12 * u + tw > right;
-      show(this.time, has ? 1 : 0); this.time.style.textAlign = left ? 'right' : 'left'; size(this.time, 120, big * 1.25); place(this.time, left ? at - 120 - 8 * u : at + 12 * u, top - big * 1.25 + 2);
+      show(this.time, has ? came : 0); this.time.style.textAlign = left ? 'right' : 'left'; size(this.time, 120, big * 1.25); place(this.time, left ? at - 120 - 8 * u : at + 12 * u, top - big * 1.25 + 2);
       show(this.full, has && at < right - fw - 60 * u ? 1 : 0); size(this.full, 80, little * 1.2); place(this.full, right - 80, top - little * 1.2 - 3);
       const h = this.hint, hx = h === null ? 0 : X(24 + h * 1232), ok = h !== null && has && !this.dragging && Math.abs(h - m.fraction) * 1232 > 78 && hx + 30 < right - 44 * u;
       show(this.hintText, ok ? 1 : 0);
@@ -242,7 +296,9 @@ export class XRayView {
     this.bar = b; b.className = this.kind === 'table' ? 'sq-xray-bar' : 'sq-xray-bar sq-xray-strip'; b.tabIndex = 0;
     b.setAttribute('role', 'slider'); b.setAttribute('aria-label', 'Перемотка'); b.setAttribute('aria-valuemin', '0');
     this.over.append(b);
-    this.mark = drawing(24, 236, line([12, 0], [12, 236], 10, 1.4, 5), RIBS.pencil); this.mark.setAttribute('class', 'sq-xray-mark'); this.mark.setAttribute('preserveAspectRatio', 'none'); this.over.append(this.mark);
+    const mark = () => { const m = drawing(24, 236, line([12, 0], [12, 236], 10, 1.4, 5), RIBS.pencil); m.setAttribute('class', 'sq-xray-mark'); m.setAttribute('preserveAspectRatio', 'none'); this.over.append(m); return m; };
+    this.oldMark = mark(); show(this.oldMark, 0);
+    this.mark = mark();
     if (this.kind === 'table') { this.time = this.text('sq-xray-time'); this.full = this.text('sq-xray-full'); this.hintText = this.text('sq-xray-hint'); }
     const at = (e: PointerEvent) => { const r = b.getBoundingClientRect(); return clamp((e.clientX - r.left) / Math.max(1, r.width)); };
     const usable = () => this.p.live && this.model.duration > 0, m = this.model;

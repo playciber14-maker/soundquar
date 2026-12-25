@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { RemotePlayer, applyMiniCommand, loadMiniSettings, parseMiniCommand, relayBars, parseMiniBars, relaySnapshots, saveMiniSettings, snapshotOf, type MiniCommand, type MiniSnapshot } from './mini';
 import { PlayerStore, type KeyValue, type Transport } from './store';
+import { NO_FLOW } from './flow';
 import { EMPTY_STATE, type SiteState } from './player';
 
 function mem(): KeyValue & { data: Record<string, string> } {
@@ -55,6 +56,25 @@ describe('the main window side', () => {
     expect(s.getSleep().label).toBe('30 м');
     applyMiniCommand(s, { name: 'sleepCancel' });
     expect(s.getSleep().mode).toBe(null);
+  });
+  test('the change of a track reaches the small window before the track, as it is', () => {
+    const remote = new RemotePlayer(() => undefined, { ...s.getView() }), order: string[] = [];
+    t.emit(track({ title: 'Old', url: 'https://soundcloud.com/a/old', playing: true }));
+    const stop = relaySnapshots(s, (snap) => remote.receive(JSON.parse(JSON.stringify(snap)) as MiniSnapshot));
+    vi.advanceTimersByTime(1000);
+    remote.subscribeFlow(() => order.push(`flow ${remote.getFlow().wave?.id ?? 0}, shows ${remote.getView().track.title}`));
+    remote.subscribeView(() => order.push(remote.getView().track.title));
+    t.emit({ flow: { kind: 'began', seconds: 4, tail: 4 } });
+    t.emit(track({ title: 'New', url: 'https://soundcloud.com/a/new', playing: true }));
+    vi.advanceTimersByTime(1000);
+    expect(order[0]).toBe('flow 1, shows Old');
+    expect(order).toContain('New');
+    expect(remote.getFlow()).toEqual(s.getFlow());
+    const n = order.length;
+    t.emit(track({ title: 'New', url: 'https://soundcloud.com/a/new', playing: true, position: 7 }));
+    vi.advanceTimersByTime(1000);
+    expect(order.slice(n).filter((x) => x.startsWith('flow'))).toEqual([]);           // the clock alone does not stir the pictures
+    stop();
   });
   test('the small window gets a snapshot at once and after each change, and none after the stop', () => {
     const got: MiniSnapshot[] = [];
@@ -125,6 +145,17 @@ describe('the waveform for the small window', () => {
     expect(sent.slice(1)).toEqual([{ url: 'c', bars: [0.5] }]);
     go('d'); stop(); late.d([1]); await flush();
     expect(sent).toHaveLength(2); expect(subs.size).toBe(0);
+  });
+  test('of the track that a crossfade brings goes ahead, once', async () => {
+    let view = { track: { url: 'a' } }, flow = { ...NO_FLOW }; const subs = new Set<() => void>(), sent: string[] = [];
+    const on = (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; }, tell = () => { subs.forEach((f) => f()); };
+    const stop = relayBars({ getView: () => view as never, subscribeView: on, getFlow: () => flow, subscribeFlow: on }, () => Promise.resolve([1]), (b) => sent.push(b.url));
+    flow = { ...NO_FLOW, coming: { url: 'b', artwork: '' } }; tell(); await flush();
+    expect(sent).toEqual(['a', 'b']);
+    flow = { ...NO_FLOW }; subs.forEach((f) => f());          // it has begun, the page does not know the track yet
+    view = { track: { url: 'b' } }; tell(); await flush();
+    expect(sent.filter((x) => x === 'b')).toHaveLength(1);
+    stop(); expect(subs.size).toBe(0);
   });
   test('is checked on arrival', () => {
     expect(parseMiniBars({ url: 'a', bars: [0, 0.5] })).toEqual({ url: 'a', bars: [0, 0.5] });

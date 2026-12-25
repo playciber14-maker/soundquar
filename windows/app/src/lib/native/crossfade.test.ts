@@ -42,6 +42,10 @@ describe('crossfade: when it starts', () => {
     expect(r.eng.crossfades[0].url).toContain('/2/playlist.m3u8');
     expect(r.eng.loads).toHaveLength(1);                          // only the first track was loaded plainly
     expect(r.eng.count('stop')).toBe(stops);                      // the engine fades the old sound itself
+    expect(r.last()).toMatchObject({ title: 'Track 1', position: 191, playing: true });      // it is still the one that is heard
+    r.eng.emit('loading', 0, 0);
+    expect(r.last().title).toBe('Track 1');
+    r.eng.emit('playing', 0, 190);
     expect(r.last()).toMatchObject({ title: 'Track 2', position: 0, playing: true });
   });
 
@@ -144,11 +148,11 @@ describe('crossfade: after it started', () => {
     expect(r.eng.crossfades).toHaveLength(1);
   }
 
-  test('late events of the old track are ignored until the engine reports the new one', async () => {
+  test('late events of the old track are still about the old one, until the engine reports the new one', async () => {
     const r = rig(() => 5);
     await faded(r);
     r.eng.emit('playing', 195, 200);                              // the old track, still in flight
-    expect(r.last()).toMatchObject({ title: 'Track 2', position: 0 });
+    expect(r.last()).toMatchObject({ title: 'Track 1', position: 195 });
     r.eng.emit('loading', 0, 190);
     r.eng.emit('playing', 1, 190);
     expect(r.last()).toMatchObject({ title: 'Track 2', position: 1, duration: 190 });
@@ -174,14 +178,23 @@ describe('crossfade: after it started', () => {
     expect(r.logs.some((l) => /^engine_start ok .* ahead fade$/.test(l))).toBe(true);
   });
 
-  test('the engine cannot do it (no second sound output): the track is loaded the plain way and plays', async () => {
+  test('the engine cannot do it (no second sound output): the current track plays to its end, the next one is then loaded the plain way', async () => {
     const r = rig(() => 5);
     r.eng.failCrossfade = new Error('no_sound_device');
     await playing(r);
     r.eng.emit('playing', 200 - 9, 200);
     await flush();
+    expect(r.eng.loads).toHaveLength(1);
+    expect(r.last().title).toBe('Track 1');
+    r.eng.emit('playing', 200 - 8, 200);
+    await flush();
+    expect(r.eng.count('crossfade')).toBe(1);                      // not tried again and again
+    const asked = r.api.requests.length;
+    r.eng.emit('ended', 200, 200);
+    await flush();
     expect(r.eng.loads).toHaveLength(2);
     expect(r.eng.loads[1].url).toContain('/2/playlist.m3u8');
+    expect(r.api.requests.length).toBe(asked);                     // with the address that was ready
     expect(r.last().title).toBe('Track 2');
   });
 
@@ -196,13 +209,22 @@ describe('crossfade: after it started', () => {
     expect(r.eng.crossfades).toHaveLength(1);
   });
 
-  test('a fade that fails to start comes back through the normal recovery', async () => {
+  test('a next track that breaks before its first sound: the current one plays to its end, then the next is started anew', async () => {
     const r = rig(() => 5);
     await faded(r);
     r.eng.emit('loading', 0, 200);
     r.eng.emit('failed', 0, 200, { message: 'http 403', permanent: false });
     await flush();
-    expect(r.eng.loads.length).toBeGreaterThan(1);
+    expect(r.eng.count('stay')).toBe(1);
+    expect(r.eng.loads).toHaveLength(1);
+    r.eng.emit('playing', 193, 200);
+    await flush();
+    expect(r.last()).toMatchObject({ title: 'Track 1', position: 193 });
+    expect(r.eng.crossfades).toHaveLength(1);
+    r.eng.emit('ended', 200, 200);
+    await flush();
+    expect(r.eng.loads.at(-1)?.url).toContain('/2/playlist.m3u8');
+    expect(r.last().title).toBe('Track 2');
   });
 });
 

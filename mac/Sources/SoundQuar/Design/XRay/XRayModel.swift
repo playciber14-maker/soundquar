@@ -60,6 +60,11 @@ final class XRayModel {
     private(set) var films: [Film] = []
     var scenes = [Scene](repeating: Scene(), count: XRayFilm.allCases.count)
     var hoverVertebra = -1
+    /// Another track comes (0.14.0): a beam runs along the spine. Behind it stands the new song, before it the end of the old one.
+    struct Sweep { let bars: [Double], t: Double, duration: Double, began: Double; var heights: [Double], edge = 0.0, passed = 0.0
+        var fraction: Double { duration > 0 ? XMath.clamp((t + passed) / duration) : 0 }
+    }
+    private(set) var sweep: Sweep?
     private var phase = 0.0, lampAt = 0.35, chasing = false, idle = 5.5, turn = 0
 
     init(record: Bool, spine: Bool) {
@@ -104,8 +109,25 @@ final class XRayModel {
         guard hasSpine else { return }
         spine.resize(fixedVertebrae ?? Self.vertebrae(duration: duration))
         target = Self.heights(bars, spine.n)
+        if let s = sweep { sweep?.heights = Self.heights(s.bars, spine.n) }
         light(from: fraction, domino: false)
     }
+
+    /// The old song is kept as it is now; to be called before the new one is told.
+    func beginSweep() {
+        guard motion != .still, duration > 0 else { sweep = nil; return }
+        sweep = Sweep(bars: bars, t: t, duration: duration, began: now, heights: target)
+    }
+    /// The beam is at `edge` (0...1), `passed` seconds after it began; at the end only the new song is left.
+    func sweep(to edge: Double, passed: Double) {
+        guard let s = sweep else { return }
+        let n = Double(spine.n)
+        for j in 0..<spine.n where (Double(j) + 0.5) / n > s.edge && (Double(j) + 0.5) / n <= edge { spine.flash[j] = 1 }
+        if edge >= 1 { sweep = nil } else { sweep?.edge = edge; sweep?.passed = passed }
+        light(from: fraction, domino: false)
+    }
+    /// The song this vertebra belongs to is still the old one.
+    private func old(_ j: Int) -> Sweep? { sweep.flatMap { (Double(j) + 0.5) / Double(max(1, spine.n)) > $0.edge ? $0 : nil } }
 
     var fraction: Double { duration > 0 ? XMath.clamp(t / duration) : 0 }
 
@@ -148,9 +170,9 @@ final class XRayModel {
     /// Which vertebrae are on; after a jump they switch one by one, starting from where the song was.
     private func light(from: Double, domino: Bool) {
         let n = spine.n, k = fraction * Double(n)
-        for j in 0..<n where spine.want[j] != (Double(j) < k) {
+        for j in 0..<n where spine.want[j] != (Double(j) < (old(j).map { $0.fraction * Double(n) } ?? k)) {
             spine.want[j].toggle()
-            spine.at[j] = now + (domino && motion != .still ? min(0.014, 0.3 / Double(n)) * abs(Double(j) - from * Double(n)) : 0)
+            spine.at[j] = now + (domino && motion != .still && sweep == nil ? min(0.014, 0.3 / Double(n)) * abs(Double(j) - from * Double(n)) : 0)
         }
     }
 
@@ -294,7 +316,7 @@ final class XRayModel {
         guard n > 0, target.count == n else { return }
         let kUp = still ? 1 : ease(0.075, dt), kOn = ease(0.045, dt), kOff = ease(0.14, dt), kHov = ease(0.05, dt), fade = exp(-dt / 0.34)
         for j in 0..<n {
-            if now > ampAt + Double(j) * 0.24 / N { spine.amp[j] += (target[j] - spine.amp[j]) * kUp }
+            if now > ampAt + Double(j) * 0.24 / N { spine.amp[j] += ((old(j).flatMap { $0.heights.count == n ? $0.heights[j] : nil } ?? target[j]) - spine.amp[j]) * kUp }
             if now >= spine.at[j] { spine.on[j] = spine.want[j] }
             let on = spine.on[j]
             if on, spine.lit[j] < 0.02, !still, now > 1 { spine.flash[j] = 1 }
@@ -373,7 +395,7 @@ final class XRayModel {
 
     /// Something moves quickly: a film, a gesture, a struck spine, lamps coming on. Breath, twinkling and the mark do not need 60 frames.
     var quick: Bool {
-        if now < 1.5 || now < ampAt + 0.8 || now < lampAt + 1.3 { return true }
+        if sweep != nil || now < 1.5 || now < ampAt + 0.8 || now < lampAt + 1.3 { return true }
         if hoverVertebra >= 0 || hasRecord && spine.flash.contains(where: { $0 > 0.25 }) || spine.vy.contains(where: { abs($0) > 1.5 }) { return true }
         if scenes.contains(where: { $0.g >= 0 || abs($0.pv) > 0.05 }) { return true }
         return films.contains { $0.gone || $0.wait > 0 || $0.hover || abs($0.x - $0.tx) > 0.3 || abs($0.y - $0.ty) > 0.3 || abs($0.v) > 0.03 }

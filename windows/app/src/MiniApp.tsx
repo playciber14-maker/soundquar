@@ -23,9 +23,9 @@ export function MiniApp() {
       { track: emptyTrack, hasTrack: false, skipping: false, starting: false, notice: null, volume: 0.6, muted: false, shuffleWanted: false, repeatWanted: 'off', queueOpen: false });
   }, []);
   const url = useSyncExternalStore(p.subscribeView, p.getView).track.url;
-  const [wave, setWave] = useState<MiniBars | null>(null);
-  const bars = useMemo(() => (inTauri() ? (wave?.url === url ? wave.bars : []) : previewWaveform(url.length)), [wave, url]);
-  useEffect(() => listenApp('mini-bars', (x) => { const b = parseMiniBars(x); if (b) setWave(b); }), []);
+  const [waves, setWaves] = useState<MiniBars[]>([]);        // the last few: the next track's comes before the track
+  const bars = useMemo(() => (inTauri() ? waves.find((w) => w.url === url)?.bars ?? [] : previewWaveform(url.length)), [waves, url]);
+  useEffect(() => listenApp('mini-bars', (x) => { const b = parseMiniBars(x); if (b) setWaves((w) => [b, ...w.filter((o) => o.url !== b.url)].slice(0, 3)); }), []);
   useEffect(() => {
     if (!(p instanceof RemotePlayer)) return undefined;
     const off = listenApp('mini-state', (x) => { if (x && typeof x === 'object' && 'view' in x && 'clock' in x) p.receive(x as MiniSnapshot); });

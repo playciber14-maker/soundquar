@@ -215,6 +215,14 @@ extension SettingsPage {
     }
 
     @ViewBuilder private var extra: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            FilmTitle(title: "Доступ к SoundCloud")
+            RibsSeg(tabs: SiteAccess.Mode.allCases.map { ($0, $0.title) }, selection: accessMode)
+                .accessibilityElement(children: .contain).accessibilityLabel("Доступ к SoundCloud")
+            Text(access.report.text).font(.fira(16)).foregroundStyle(Palette.textPrimary).padding(.top, 4)
+            Text(SiteAccess.Report.about).font(.fira(15.5)).foregroundStyle(Palette.textSecondary)
+        }
+        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 520, alignment: .leading).padding(.bottom, 24)
         row("Продолжать после конца списка", "Когда список закончился, приложение ставит похожие треки (как это делает сайт). Если выключить, музыка остановится на последнем треке.") {
             bone("Продолжать после конца списка", $continueAfterList).onChange(of: continueAfterList) { _, v in Prefs.continueAfterList = v }
         }

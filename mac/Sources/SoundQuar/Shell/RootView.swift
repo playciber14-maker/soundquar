@@ -21,6 +21,7 @@ struct RootView: View {
     @ObservedObject var presence: PlayerPresence
     let mini: MiniPlayer
     let updates: UpdateController
+    let access: SiteAccess
     let motion: MotionGate
     @ObservedObject var ambience: Ambience
     let pulse: PulseClock
@@ -106,7 +107,7 @@ struct RootView: View {
                                      bottomInset: presence.hasTrack ? PlayerBar.height + 22 : 0)
                     }
                     pageLayer(.settings) {
-                        SettingsPage(theme: theme, nav: nav, mini: mini, updates: updates, api: api, bottomInset: presence.hasTrack ? PlayerBar.height + 22 : 0,
+                        SettingsPage(theme: theme, nav: nav, mini: mini, updates: updates, access: access, api: api, bottomInset: presence.hasTrack ? PlayerBar.height + 22 : 0,
                                      onDiscordChange: onDiscordChange, onDebugChange: onDebugChange)
                     }
                     }
@@ -137,10 +138,11 @@ struct RootView: View {
                 .overlay(alignment: .bottom) {
                     if let notice = presence.notice {
                         Text(notice)
-                            .font(.sq(13, .medium)).foregroundStyle(Palette.textPrimary)
-                            .padding(.horizontal, 16).frame(height: 36)
-                            .background(Capsule().fill(Palette.surface.opacity(0.95)))
-                            .overlay(Capsule().stroke(Palette.ink.opacity(0.12), lineWidth: 1))
+                            .font(.sq(13, .medium)).foregroundStyle(Palette.textPrimary).lineLimit(3).multilineTextAlignment(.center)
+                            .padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 36)
+                            .background(RoundedRectangle(cornerRadius: 18).fill(Palette.surface.opacity(0.95)))
+                            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Palette.ink.opacity(0.12), lineWidth: 1))
+                            .frame(maxWidth: 620)
                             .shadow(color: Palette.shade(0.4), radius: 12, y: 4)
                             .padding(.bottom, presence.hasTrack ? PlayerBar.height + 22 : 24)
                             .transition(.opacity)
@@ -155,6 +157,7 @@ struct RootView: View {
                 .zIndex(1)
             MiniPlayerOverlay(mini: mini, player: player, accent: theme.effectiveAccent)
                 .zIndex(2)
+            if let book = player.trackActions.playlists { NewPlaylistOverlay(book: book, accent: theme.effectiveAccent).zIndex(3) }
         }
         .ignoresSafeArea()
         .preferredColorScheme(SQDesign.tokens.light ? .light : .dark)

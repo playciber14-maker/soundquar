@@ -43,6 +43,7 @@ final class ImageCache {
             for u in list {
                 _ = await load(u, .color)
                 if let alt { _ = await load(u, alt) }
+                if alt == .hot { _ = await load(u, .split) }          // the playing cover of Glitchcore
             }
         }
     }
@@ -69,7 +70,7 @@ final class ImageCache {
 
     private static func data(_ url: URL) async -> Data? {
         guard url.scheme == "https", let host = url.host, host.hasSuffix("sndcdn.com") else { return nil }
-        guard let (data, response) = try? await URLSession.shared.data(from: url),
+        guard let (data, response) = try? await Net.data(from: url),
               (response as? HTTPURLResponse)?.statusCode ?? 200 == 200 else { return nil }
         return data
     }

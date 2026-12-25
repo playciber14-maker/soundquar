@@ -3,7 +3,8 @@ import Foundation
 /// A track's waveform from SoundCloud (wave.sndcdn.com JSON: width, height, samples), reduced to a
 /// number of bars between 0 and 1 for drawing.
 enum Waveform {
-    private static var cache: [URL: [Double]] = [:]
+    /// As it came: the player bar and Home show it in a different number of bars.
+    private static var cache: [URL: (samples: [Double], height: Double)] = [:]
 
     /// `bars` values in 0...1. Each bar is the loudest sample of its slice, divided by the file's height.
     static func reduce(samples: [Double], height: Double, bars: Int) -> [Double] {
@@ -21,12 +22,12 @@ enum Waveform {
     static func load(_ url: URL?, bars: Int = 180) async -> [Double] {
         if AppMode.preview, let url, url.host == PreviewFixtures.host { return PreviewFixtures.waveform(seed: url.path, bars: bars) }
         guard let url, url.host?.hasSuffix("sndcdn.com") == true else { return [] }
-        if let c = cache[url] { return c }
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
+        if let c = cache[url] { return reduce(samples: c.samples, height: c.height, bars: bars) }
+        guard let (data, _) = try? await Net.data(from: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let samples = (json["samples"] as? [NSNumber])?.map(\.doubleValue) else { return [] }
-        let r = reduce(samples: samples, height: (json["height"] as? NSNumber)?.doubleValue ?? 0, bars: bars)
-        cache[url] = r
-        return r
+        let height = (json["height"] as? NSNumber)?.doubleValue ?? 0
+        cache[url] = (samples, height)
+        return reduce(samples: samples, height: height, bars: bars)
     }
 }

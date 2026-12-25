@@ -86,6 +86,12 @@ pub fn engine_crossfade(app: AppHandle, state: State<'_, NativeEngine>, url: Str
     with_engine(&app, &state, |e| e.crossfade(&url, seconds))
 }
 
+/// The next track of a crossfade is not wanted after all. False: it is already heard, nothing changes.
+#[tauri::command]
+pub fn engine_stay(app: AppHandle, state: State<'_, NativeEngine>) -> Result<bool, String> {
+    with_engine(&app, &state, |e| Ok(e.stay()))
+}
+
 #[tauri::command]
 pub fn engine_play(app: AppHandle, state: State<'_, NativeEngine>) -> Result<(), String> {
     with_engine(&app, &state, |e| { e.play(); Ok(()) })

@@ -81,7 +81,7 @@ final class LiveBackdropView: NSView {
         tint = c
         guard preset == .classic else { return }              // gothic stays white, creepy cute stays pink
         guard let g = tintGlow, let base = c ?? fallbackTint else { return }
-        CATransaction.begin(); CATransaction.setAnimationDuration(1.4)
+        CATransaction.begin(); CATransaction.setAnimationDuration(max(1.4, TrackFlow.current?.left ?? 0))     // as long as the tracks are mixed
         g.colors = Self.radial(base, tintAlpha)
         CATransaction.commit()
     }

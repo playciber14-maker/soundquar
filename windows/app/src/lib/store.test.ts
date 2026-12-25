@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { PlayerStore, type KeyValue, type PlayDiag, type Transport } from './store';
+import { flowProgress } from './flow';
 import { EMPTY_STATE, type SiteState } from './player';
 import type { Track } from './models';
 import type { Opened, Resolver } from './native/open';
@@ -389,5 +390,27 @@ describe('the tray and the media keys (systemKey)', () => {
     s.systemKey('next');
     await Promise.resolve(); await Promise.resolve();
     expect(s.getView().notice).toBeNull();
+  });
+});
+
+describe('the change of a track, for the pictures', () => {
+  test('is told before the new track is shown, and moves with the sound', () => {
+    t.emit(track({ title: 'Old', playing: true }));
+    const seen: string[] = [];
+    s.subscribeFlow(() => seen.push(s.getView().track.title));
+    t.emit({ coming: { artwork: 'https://i/x.jpg', url: 'https://soundcloud.com/a/new' } });
+    expect(s.getFlow().coming?.url).toBe('https://soundcloud.com/a/new');
+    t.emit({ flow: { kind: 'began', seconds: 6, tail: 5 } });
+    t.emit(track({ title: 'New', playing: true, position: 0 }));
+    expect(seen).toEqual(['Old', 'Old']);
+    expect(s.getFlow().wave).toMatchObject({ seconds: 6, tail: 5, mixing: true });
+    t.emit({ flow: { kind: 'at', elapsed: 0, running: true } });
+    vi.advanceTimersByTime(3000);
+    expect(flowProgress(s.getFlow(), Date.now())).toBeCloseTo(0.5, 5);
+  });
+  test('a signal that makes no sense changes nothing', () => {
+    const f = s.getFlow();
+    for (const x of [null, 1, {}, { kind: 'began', seconds: -1, tail: 0 }, { kind: 'at', elapsed: 'x', running: true }, { kind: 'constructor' }]) t.emit({ flow: x });
+    expect(s.getFlow()).toBe(f);
   });
 });

@@ -36,3 +36,8 @@ export const Repeat = mk(<path d="M17 3l3 3-3 3M4 11V9.5A3.5 3.5 0 0 1 7.5 6H20M
 export const RepeatOne = mk(<><path d="M17 3l3 3-3 3M4 11V9.5A3.5 3.5 0 0 1 7.5 6H20M7 21l-3-3 3-3M20 13v1.5a3.5 3.5 0 0 1-3.5 3.5H4" /><path d="M11 10.5l1.5-1v5" strokeWidth={1.6} /></>);
 export const QueueList = mk(<><path d="M4 6h16M4 11h16M4 16h9" /><path d="M16 14.5l5 3-5 3z" fill="currentColor" /></>);
 export const Grip = mk(<><circle cx="9" cy="6" r="1.2" fill="currentColor" /><circle cx="15" cy="6" r="1.2" fill="currentColor" /><circle cx="9" cy="12" r="1.2" fill="currentColor" /><circle cx="15" cy="12" r="1.2" fill="currentColor" /><circle cx="9" cy="18" r="1.2" fill="currentColor" /><circle cx="15" cy="18" r="1.2" fill="currentColor" /></>);
+export const Plus = mk(<path d="M12 5v14M5 12h14" />);
+export const ListPlus = mk(<><path d="M4 6h16M4 11h11M4 16h7" /><path d="M17.500 13.500v7M14 17h7" /></>);
+export const Lock = mk(<><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></>);
+export const Checked = mk(<><circle cx="12" cy="12" r="9" fill="currentColor" stroke="none" /><path d="M8 12.300l2.800 2.800L16 9.500" stroke="var(--color-on-accent)" strokeWidth={2} /></>);
+export const Unchecked = mk(<circle cx="12" cy="12" r="8.500" />);

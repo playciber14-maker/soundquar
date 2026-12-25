@@ -1,8 +1,26 @@
+// Reads SoundCloud data through the site's own page (see bridge.js __sqFetch and rules.rs apiGet).
 import type { Transport } from './store';
 
-/** Reads SoundCloud data through the site's own page (see bridge.js __sqFetch and rules.rs apiGet). */
 /** How long the app waits for the site window to become ready: this many tries, half a second apart. */
 export const READY_TRIES = 60;
+
+/** A long playlist takes the site longer to save than other things. */
+export const LIST_TIMEOUT_MS = 40_000;
+
+export type WriteOp =
+  | { kind: 'play'; trackId: number }
+  | { kind: 'like'; userId: number; trackId: number; on: boolean }
+  | { kind: 'newPlaylist'; title: string; isPrivate: boolean; tracks: number[] }
+  | { kind: 'setTracks'; playlistId: number; tracks: number[] };
+/** The shapes rules.rs lets through. */
+function writeArgs(id: string, op: WriteOp): unknown[] {
+  switch (op.kind) {
+    case 'play': return [id, 'play', op.trackId];
+    case 'like': return [id, 'like', op.userId, op.trackId, op.on];
+    case 'newPlaylist': return [id, 'newPlaylist', op.title, op.isPrivate, op.tracks];
+    case 'setTracks': return [id, 'setTracks', op.playlistId, op.tracks];
+  }
+}
 
 export class ApiError extends Error {
   constructor(public code: string, public detail = '') { super(code); this.name = 'ApiError'; }
@@ -96,12 +114,12 @@ export class ApiClient {
     return this.request((id) => ['apiGet', [id, target]], urgent);
   }
 
-  private async request(make: (id: string) => [string, unknown[]], urgent = false): Promise<string> {
+  private async request(make: (id: string) => [string, unknown[]], urgent = false, timeoutMs = this.timeoutMs): Promise<string> {
     await this.slot(urgent);
     try {
       const id = `r${++this.seq}_${this.salt}`;
       return await new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(() => { this.pending.delete(id); reject(new ApiError('timeout')); }, this.timeoutMs);
+        const timer = setTimeout(() => { this.pending.delete(id); reject(new ApiError('timeout')); }, timeoutMs);
         this.pending.set(id, { parts: [], got: 0, length: 0, n: 0, resolve, reject, timer });
         const [name, args] = make(id);
         this.t.call(name, args).catch((why: unknown) => {
@@ -148,14 +166,14 @@ export class ApiClient {
   }
 
   /**
-   * The app's own player's two writes to the account (api-bridge.js): a played track and a like. Plain numbers only.
+   * The app's writes to the account (api-bridge.js): a played track, a like, a new playlist, the tracks of an own playlist. Plain
+   * numbers, a title and yes/no only. The answer is "ok", or what the site says about the new playlist (JSON).
    * A write is not repeated by itself: only the wait for the page to be ready is (so a like never happens twice).
    */
-  async write(op: { kind: 'play'; trackId: number } | { kind: 'like'; userId: number; trackId: number; on: boolean }): Promise<void> {
+  async write(op: WriteOp): Promise<string> {
     for (let attempt = 0; ; attempt++) {
       try {
-        await this.request((id) => ['apiWrite', op.kind === 'play' ? [id, 'play', op.trackId] : [id, 'like', op.userId, op.trackId, op.on]], op.kind === 'like');
-        return;
+        return await this.request((id) => ['apiWrite', writeArgs(id, op)], op.kind !== 'play', op.kind === 'newPlaylist' || op.kind === 'setTracks' ? Math.max(this.timeoutMs, LIST_TIMEOUT_MS) : undefined);
       } catch (e) {
         if (this.notReady(e) && attempt < READY_TRIES) { await this.sleep(500); continue; }
         throw e;

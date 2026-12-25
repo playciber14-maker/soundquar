@@ -224,3 +224,80 @@ fn a_plain_load_during_a_fade_silences_the_old_track_at_once() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(r.pcm(0).len(), n0, "the old engine stopped, it does not go on fading");
 }
+
+/// The next track's playlist comes only after `ms`: the seconds in which it is loading and the old one is heard alone.
+fn slow_next(ms: u64) -> Arc<Mem> {
+    let m = Mem::new();
+    m.delay.lock().unwrap().insert(format!("{B}index.m3u8"), Duration::from_millis(ms));
+    m
+}
+
+#[test]
+fn a_pause_while_the_next_track_is_loading_gives_the_old_one_back_and_then_the_transition_goes_on() {
+    let mut r = rig(slow_next(400), false);
+    r.duo.load(&format!("{A}index.m3u8"), 0.0, true).unwrap();
+    r.wait("1 s", |ev| ev.last().map(|e| e.status == Status::Playing && e.position > 1.0).unwrap_or(false));
+    r.duo.crossfade(&format!("{B}index.m3u8"), 1.0).unwrap();
+    r.duo.pause();
+    std::thread::sleep(Duration::from_millis(100));
+    let n0 = r.pcm(0).len();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(r.pcm(0).len(), n0, "paused");
+    r.duo.play();
+    std::thread::sleep(Duration::from_millis(100));
+    let back = r.pcm(0);
+    assert!(back.len() > n0 + 4410, "the old track plays on: {} after {n0}", back.len());
+    assert!(rms(&back[back.len() - 4410..]) > rms(&back[..n0]) * 0.7, "at its loudness");
+    let before = r.events.lock().unwrap().len();
+    r.wait("the new track to play to its end", |ev| ev[before..].last().map(|e| e.status == Status::Ended).unwrap_or(false));
+    assert!(r.pcm(1).len() / 2 > RATE as usize * 5, "the whole new track was played");
+}
+
+#[test]
+fn stay_drops_a_next_track_nobody_has_heard_and_the_old_one_plays_to_its_end() {
+    let mut r = rig(slow_next(300), false);
+    r.duo.load(&format!("{A}index.m3u8"), 0.0, true).unwrap();
+    r.wait("1 s", |ev| ev.last().map(|e| e.status == Status::Playing && e.position > 1.0).unwrap_or(false));
+    assert!(!r.duo.stay(), "nothing is on its way");
+    r.duo.crossfade(&format!("{B}index.m3u8"), 1.0).unwrap();
+    assert!(r.duo.stay());
+    let before = r.events.lock().unwrap().len();
+    r.duo.seek(2.0);
+    r.wait("the old track to end", |ev| ev.last().map(|e| e.status == Status::Ended).unwrap_or(false));
+    let ev = r.events.lock().unwrap()[before..].to_vec();
+    assert!(ev.iter().filter(|e| e.status == Status::Playing).all(|e| e.position >= 1.9), "commands and events are the old track's: {ev:?}");
+    let old = r.pcm(0);
+    assert!(rms(&old[old.len() * 3 / 4..old.len() * 7 / 8]) > 0.01, "not faded");
+    assert!(r.pcm(1).iter().all(|x| x.abs() < 0.001), "the next track was never heard");
+}
+
+#[test]
+fn stay_comes_too_late_when_the_next_track_sounds() {
+    let mut r = rig(Mem::new(), false);
+    r.duo.load(&format!("{A}index.m3u8"), 0.0, true).unwrap();
+    r.wait("1 s", |ev| ev.last().map(|e| e.status == Status::Playing && e.position > 1.0).unwrap_or(false));
+    let before = r.events.lock().unwrap().len();
+    r.duo.crossfade(&format!("{B}index.m3u8"), 1.0).unwrap();
+    r.wait("new track playing", |ev| ev.len() > before && ev[before..].iter().any(|e| e.status == Status::Playing));
+    assert!(!r.duo.stay());
+    r.wait("the new track to end", |ev| ev.last().map(|e| e.status == Status::Ended).unwrap_or(false));
+    assert!(r.pcm(1).len() / 2 > RATE as usize * 5);
+}
+
+#[test]
+fn an_old_track_that_ended_under_a_late_next_one_is_not_started_again_and_stay_tells_about_its_end() {
+    let mut r = rig(slow_next(2500), false);
+    r.duo.load(&format!("{A}index.m3u8"), 0.0, true).unwrap();
+    r.wait("4 s", |ev| ev.last().map(|e| e.status == Status::Playing && e.position > 4.0).unwrap_or(false));
+    r.duo.crossfade(&format!("{B}index.m3u8"), 1.0).unwrap();
+    std::thread::sleep(Duration::from_millis(1200));               // it ends (the device runs 4 times faster)
+    let n0 = r.pcm(0).len();
+    r.duo.pause();
+    r.duo.play();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(r.pcm(0).len(), n0, "it does not play again from the start");
+    let before = r.events.lock().unwrap().len();
+    assert!(r.duo.stay());
+    let ev = r.events.lock().unwrap()[before..].to_vec();
+    assert_eq!(ev.first().map(|e| e.status), Some(Status::Ended), "the end nobody was told about: {ev:?}");
+}

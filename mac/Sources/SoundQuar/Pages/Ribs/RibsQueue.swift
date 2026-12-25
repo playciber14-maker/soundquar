@@ -15,12 +15,12 @@ struct RibsQueue: View {
         VStack(spacing: 0) {
             header(up.count)
             List {
-                if let c = queue.current { Row(entry: c, playing: true, onPlay: {}, onRemove: nil).moveDisabled(true).filmRow() }
+                if let c = queue.current { Row(entry: c, playing: true, book: player.trackActions.playlists, onPlay: {}, onRemove: nil).moveDisabled(true).filmRow() }
                 if up.isEmpty { note("Дальше ничего нет").moveDisabled(true).filmRow() }
                 ForEach(Array(up.enumerated()), id: \.element.id) { i, e in
                     VStack(spacing: 0) {
                         if i == related { note("Похожие треки · продолжение после списка") }
-                        Row(entry: e, playing: false, onPlay: { player.playQueued(entry: e.id) }, onRemove: { player.removeQueued(entry: e.id) })
+                        Row(entry: e, playing: false, book: player.trackActions.playlists, onPlay: { player.playQueued(entry: e.id) }, onRemove: { player.removeQueued(entry: e.id) })
                     }
                     .filmRow()
                 }
@@ -65,6 +65,7 @@ struct RibsQueue: View {
     private struct Row: View {
         let entry: QueueEntry
         let playing: Bool
+        var book: PlaylistBook?
         let onPlay: () -> Void
         let onRemove: (() -> Void)?
         @State private var hover = false
@@ -96,6 +97,7 @@ struct RibsQueue: View {
                     Button("Играть сейчас", action: onPlay)
                     if let onRemove { Button("Убрать из очереди", action: onRemove) }
                 }
+                if let book { AddToPlaylistMenu(track: entry.track, book: book) }
             }
             .accessibilityElement(children: .combine).accessibilityAddTraits(playing ? [.isSelected] : [.isButton])
             .help(playing ? "Играет сейчас" : "Нажмите, чтобы играть; перетащите, чтобы изменить порядок")

@@ -1,5 +1,5 @@
 // Fakes for the tests of the app's own player.
-import { ApiError } from '../api';
+import { ApiError, type WriteOp } from '../api';
 import type { Track } from '../models';
 import type { EngineEvent, EnginePort } from './engine';
 
@@ -22,6 +22,9 @@ export class FakeEngine implements EnginePort {
   private cbs = new Set<(e: EngineEvent) => void>();
   async load(url: string, startAt: number, autoplay: boolean) { this.calls.push('load'); if (this.failLoad) throw this.failLoad; this.loads.push({ url, startAt, autoplay }); }
   async crossfade(url: string, seconds: number) { this.calls.push('crossfade'); if (this.failCrossfade) throw this.failCrossfade; this.crossfades.push({ url, seconds }); }
+  /** What `stay` answers: the next track has not been heard yet. */
+  stays = true;
+  async stay() { this.calls.push('stay'); return this.stays; }
   async play() { this.calls.push('play'); }
   async pause() { this.calls.push('pause'); }
   async seek(s: number) { this.calls.push('seek'); this.seeks.push(s); }
@@ -38,14 +41,15 @@ export class FakeEngine implements EnginePort {
 export class FakeApi {
   requests: string[] = [];
   failures: Record<string, Error[]> = {};
-  writes: ({ kind: 'play'; trackId: number } | { kind: 'like'; userId: number; trackId: number; on: boolean })[] = [];
+  writes: WriteOp[] = [];
   writeFailure: Error | null = null;
   liked: number[] = [];
   idsFailure: Error | null = null;
   related: number[] = [];                       // ids of the tracks that "go well" after any track
-  async write(op: FakeApi['writes'][number]): Promise<void> {
+  async write(op: WriteOp): Promise<string> {
     if (this.writeFailure) throw this.writeFailure;
     this.writes.push(op);
+    return 'ok';
   }
   presets: { preset: string; protocol: string; snipped?: boolean; mime?: string }[] = [{ preset: 'aac_160k', protocol: 'hls' }];
   async json<T>(path: string): Promise<T> {

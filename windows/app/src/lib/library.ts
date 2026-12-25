@@ -56,12 +56,25 @@ const emptySnapshot = (me: UserProfile): LibrarySnapshot => ({
   likedAlbums: [], artists: [], fresh: [], likedCount: 0, historyCount: 0, topArtists: [], history: [],
 });
 
+/** The loaded shelf with what was changed in the app meanwhile: never fewer tracks than the app has just written, a new one first. */
+export function mergeNoted(own: PlaylistItem[], noted: PlaylistItem[]): PlaylistItem[] {
+  let out = own;
+  for (const p of noted) {
+    out = out.some((x) => x.id === p.id)
+      ? out.map((x) => (x.id === p.id ? { ...x, trackCount: Math.max(x.trackCount, p.trackCount), artworkUrl: x.artworkUrl ?? p.artworkUrl } : x))
+      : [p, ...out];
+  }
+  return out;
+}
+
 export class LibraryModel {
   private view: LibraryView = { state: { kind: 'idle' }, snapshot: null, refreshing: false, freshLoading: false, shownFrom: null, refreshError: null };
   private subs = new Set<() => void>();
   private loading = false;
   private triedDisk = false;
   private cachedUserId: number | null = null;
+  /** Playlists made and filled in the app since the last load: the site's list may show them a little later. */
+  private noted: { at: number; item: PlaylistItem }[] = [];
 
   constructor(private data: DataApi, private store: TextStore, private now: () => number = () => Date.now()) {}
 
@@ -98,12 +111,35 @@ export class LibraryModel {
   /** Preview renders: show made-up data and never touch the network or the saved copy. */
   showPreview(s: LibrarySnapshot) { this.triedDisk = true; this.set({ snapshot: s, state: { kind: 'ready' } }); }
 
+  // ---- playlists changed in the app (0.14.0) ----
+  /** A playlist made in the app: first on the shelf at once, with the cover of its first track. */
+  noteCreated(p: PlaylistItem, first: Track | null) {
+    const item = { ...p, artworkUrl: p.artworkUrl ?? first?.artworkUrl ?? null };
+    this.note(item);
+    this.setOwn((own) => [item, ...own.filter((x) => x.id !== item.id)]);
+  }
+  /** A track was put into an own playlist, which has `count` tracks now. */
+  noteAdded(t: Track, id: number, count: number) {
+    const old = this.view.snapshot?.ownPlaylists.find((p) => p.id === id);
+    if (!old) return;
+    const item = { ...old, trackCount: count, artworkUrl: old.artworkUrl ?? t.artworkUrl };
+    this.note(item);
+    this.setOwn((own) => own.map((x) => (x.id === id ? item : x)));
+  }
+  private note(item: PlaylistItem) { this.noted = [...this.noted.filter((n) => n.item.id !== item.id), { at: this.now(), item }]; }
+  private setOwn(change: (own: PlaylistItem[]) => PlaylistItem[]) {
+    const s = this.view.snapshot;
+    if (s) this.set({ snapshot: { ...s, ownPlaylists: change(s.ownPlaylists) } });
+  }
+
   private async load(): Promise<void> {
+    const began = this.now();
     try {
       const me = await this.data.me();
       // Saved data of another account must not stay on screen.
       if (this.cachedUserId !== null && this.cachedUserId !== me.id) {
         this.cachedUserId = null;
+        this.noted = [];
         await clearCache(this.store);
         this.set({ snapshot: emptySnapshot(me), shownFrom: null, state: { kind: 'loading' }, refreshing: false });
       }
@@ -134,14 +170,18 @@ export class LibraryModel {
         const withCovers = (l: PlaylistItem[]) => l.map((p) => (p.artworkUrl === null && covers.has(p.id) ? { ...p, artworkUrl: covers.get(p.id)! } : p));
         snap.ownPlaylists = withCovers(sh.own); snap.likedPlaylists = withCovers(sh.likedPlaylists); snap.likedAlbums = withCovers(sh.albums);
       } catch {
-        if (old) { snap.ownPlaylists = old.ownPlaylists; snap.likedPlaylists = old.likedPlaylists; snap.likedAlbums = old.likedAlbums; }
+        if (old) { snap.ownPlaylists = this.view.snapshot?.ownPlaylists ?? old.ownPlaylists; snap.likedPlaylists = old.likedPlaylists; snap.likedAlbums = old.likedAlbums; }
       }
       try { snap.artists = await this.data.followings(); } catch { snap.artists = old?.artists ?? []; }
       snap.fresh = old?.fresh ?? [];                       // replaced below once the new feed is ready
+      // a list asked for before a playlist was changed here does not know the change yet
+      this.noted = this.noted.filter((n) => n.at >= began);
+      snap.ownPlaylists = mergeNoted(snap.ownPlaylists, this.noted.map((n) => n.item));
       this.set({ snapshot: snap, state: { kind: 'ready' }, shownFrom: null });
 
       this.set({ freshLoading: true });
       try { snap.fresh = await this.loadFresh(snap.artists); } finally { this.set({ freshLoading: false }); }
+      snap.ownPlaylists = this.view.snapshot?.ownPlaylists ?? snap.ownPlaylists;       // changed here while the feed was loading
       this.set({ snapshot: { ...snap } });
       this.cachedUserId = me.id;
       await saveCache(this.store, LIBRARY_CACHE, snap, me.id, this.now());

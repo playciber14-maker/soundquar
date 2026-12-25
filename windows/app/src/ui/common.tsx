@@ -5,7 +5,7 @@ import { Cover } from './art';
 import { useDesign } from './design';
 import { AsciiCorners, Sparkle, Sprite, StitchRow } from './ornaments';
 import * as I from './icons';
-import { useTrackMenu } from './QueuePanel';
+import { useTrackMenu } from './TrackMenu';
 import { RibsTrackCard, RibsTrackRow } from '../ribs/cards';
 
 export function Panel({ children, className = '' }: { children: ReactNode; className?: string }) {
@@ -43,12 +43,13 @@ export function SectionTitle({ title, count }: { title: string; count?: number }
   return <div className="flex items-baseline gap-2"><h2 className="text-lg font-bold tracking-tight">{title}</h2>{count !== undefined && <span className="text-sm text-ink-3">{count}</span>}</div>;
 }
 
-export function Section({ title, subtitle, count, action, children }: { title: string; subtitle?: string; count?: number; action?: { label: string; onClick: () => void }; children: ReactNode }) {
+export function Section({ title, subtitle, count, action, extra, children }: { title: string; subtitle?: string; count?: number; action?: { label: string; onClick: () => void }; extra?: ReactNode; children: ReactNode }) {
   return (
     <section>
       <div className="mb-3 flex items-center gap-2">
         <div className="min-w-0 flex-1"><SectionTitle title={title} count={count} /></div>
         {action && <button type="button" onClick={action.onClick} className="shrink-0 text-sm text-ink-2 hover:text-ink">{action.label} ›</button>}
+        {extra}
       </div>
       {subtitle && <p className="-mt-1 mb-3 text-sm text-ink-3">{subtitle}</p>}
       {children}

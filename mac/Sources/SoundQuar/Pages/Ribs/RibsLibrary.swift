@@ -248,9 +248,15 @@ struct RibsLibrary: View {
             }
         case .playlists:
             VStack(alignment: .leading, spacing: 16) {
-                if !model.ownPlaylists.isEmpty { FilmTitle(title: "Ваши плейлисты", count: model.ownPlaylists.count); envelopes(model.ownPlaylists, w).padding(.bottom, 26) }
+                HStack(alignment: .center) {
+                    FilmTitle(title: "Ваши плейлисты", count: model.ownPlaylists.count)
+                    Spacer()
+                    if let book = player.trackActions.playlists {
+                        ActionButton(title: "Новый плейлист", symbol: "plus", filled: false) { book.openDraft() }
+                    }
+                }
+                if model.ownPlaylists.isEmpty { empty("Своих плейлистов пока нет.") } else { envelopes(model.ownPlaylists, w).padding(.bottom, 26) }
                 if !model.likedPlaylists.isEmpty { FilmTitle(title: "Любимые плейлисты", count: model.likedPlaylists.count); envelopes(model.likedPlaylists, w) }
-                if model.ownPlaylists.isEmpty && model.likedPlaylists.isEmpty { empty("Плейлистов пока нет.") }
             }
         case .albums:
             if model.likedAlbums.isEmpty { empty("Любимых альбомов пока нет.") } else { envelopes(model.likedAlbums, w, album: true) }

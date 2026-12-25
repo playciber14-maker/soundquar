@@ -128,6 +128,10 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         }
     }
     let clock = PlaybackClock()
+    /// The change from one track to the next, for the views that draw it.
+    let flow = TrackFlow()
+    /// The track that will most likely come next.
+    var onUpcoming: ((Track) -> Void)?
     let presence = PlayerPresence()
     /// Every state change, the position included (Now Playing, Discord, the ambience pulse).
     let stateChanges = CurrentValueSubject<TrackState, Never>(TrackState())
@@ -238,6 +242,8 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         nb.setVolume(outputVolume)
         nb.onState = { [weak self] s in self?.nativeState(s) }
         nb.onNotice = { [weak self] m in self?.show(m, for: 6) }
+        nb.onFlow = { [weak self] s in self?.flow.take(s) }
+        nb.onUpcoming = { [weak self] t in self?.onUpcoming?(t) }
         nb.setRepeat(repeatWanted)
         nb.onQueue = { [weak self, weak nb] in if let self, let nb, self.native === nb { self.queue.update(nb.queue) } }
         native = nb
@@ -547,6 +553,9 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
     /// Short message shown over the player area ("Запускаю…", a skipped track, a preview).
     private(set) var notice: String? { didSet { if presence.notice != notice { presence.notice = notice } } }
 
+    /// A message of another part of the app (Access/SiteAccess), in the same place.
+    func say(_ text: String, for seconds: Double) { show(text, for: seconds) }
+
     private func show(_ text: String?, for seconds: Double) {
         notice = text
         guard let text, seconds > 0 else { return }
@@ -584,7 +593,7 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         artworkURL = url
         artwork = nil
         Task { [weak self] in
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
+            guard let (data, _) = try? await Net.data(from: url),
                   let image = NSImage(data: data) else { return }
             let art = Self.makeArtwork(image)
             await MainActor.run {

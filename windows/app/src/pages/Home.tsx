@@ -16,7 +16,8 @@ import { Avatar } from '../ui/Avatar';
 import { Panel, Section, Strip, TrackCard, TrackRow, MenuButton } from '../ui/common';
 import { usePosition } from '../ui/usePosition';
 import { useWaveform } from '../ui/useWaveform';
-import { WaveBars } from '../ui/WaveBars';
+import { BarsWave } from '../ui/flow/BarsWave';
+import { NameSwap } from '../ui/flow/NameSwap';
 import * as I from '../ui/icons';
 import { RibsTable } from '../ribs/Table';
 
@@ -165,18 +166,20 @@ function Flow({ hero, mixTitle, player, view, waveformFor, loading, onSwim, onRe
 }) {
   const bars = useWaveform(waveformFor, hero.permalinkUrl);
   const { pos, duration } = usePosition(player, 10);
-  const progress = playing && duration > 0 ? pos / duration : 0;
+  const progress = playing && duration > 0 ? pos / duration : 0, id = hero.permalinkUrl ?? String(hero.id);
   return (
     <Panel className="flex flex-col gap-6 p-6 md:flex-row">
-      <Cover url={hero.artworkUrl ?? hero.artistAvatarUrl} title={hero.title} size="t500x500" className="size-52 shrink-0 shadow-xl shadow-accent/20" />
+      <Cover url={hero.artworkUrl ?? hero.artistAvatarUrl} title={hero.title} size="t500x500" flow={player} className="size-52 shrink-0 shadow-xl shadow-accent/20" />
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="text-xs font-semibold tracking-[0.2em] text-ink-2">ТЕЧЕНИЕ · {mixTitle.toUpperCase()}</div>
-        <div className="mt-1 truncate text-3xl font-bold">{hero.title}</div>
-        <div className="truncate text-ink-2">{hero.artist}</div>
+        <NameSwap flow={player} id={id}>
+          <div className="mt-1 truncate text-3xl font-bold">{hero.title}</div>
+          <div className="truncate text-ink-2">{hero.artist}</div>
+        </NameSwap>
         <div className="mt-auto pt-5">
           <div className="relative h-16">
-            {bars.length > 0 ? <WaveBars bars={bars} progress={progress} height={64} />
-              : <div className="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 rounded-full bg-fade/10"><div className="h-full rounded-full bg-accent" style={{ width: `${progress * 100}%` }} /></div>}
+            <BarsWave flow={player} id={id} bars={bars} progress={progress} hero />
+            {bars.length === 0 && <div className="sq-line absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 rounded-full bg-fade/10"><div className="h-full rounded-full bg-accent" style={{ width: `${progress * 100}%` }} /></div>}
           </div>
           <div className="mt-1 flex justify-between text-xs tabular-nums text-ink-3"><span>{playing ? formatTime(pos) : '0:00'}</span><span>{formatTime(hero.durationMs / 1000)}</span></div>
           <div className="mt-4 flex items-center gap-3">

@@ -9,15 +9,17 @@ import SwiftUI
 // width Core Animation slides linearly to the end of the track.
 // A report only corrects the slide when it is off by more than ~0.6 s, so there are no tiny jumps back.
 
-/// How a waveform looks: the player bar's dense thin bars, or the Home hero's airier bars with a glowing playhead.
+/// How a waveform looks: the player bar's dense thin bars, the Home hero's airier bars with a glowing playhead, or the small window's
+/// plain line (the player bar shows a line too while the waveform is not there).
 enum WaveStyle {
     case player
     case hero
+    case line
 }
 
 final class SmoothWaveView: NSView {
     var style: WaveStyle = .player
-    var bars: [Double] = [] { didSet { if bars != oldValue { redraw() } } }
+    var bars: [Double] = [] { didSet { if bars != oldValue { barsChanged(oldValue) } } }
     var accent = NSColor.white { didSet { if accent != oldValue { redraw() } } }
     var rest = NSColor.gray { didSet { if rest != oldValue { redraw() } } }
     var round = false { didSet { if round != oldValue { redraw() } } }
@@ -27,6 +29,8 @@ final class SmoothWaveView: NSView {
     var dragToSeek = true
     var onSeek: (Double) -> Void = { _ in }
 
+    /// The four layers of the track shown now; while another one comes, the wave uncovers them.
+    private let front = CALayer()
     private let restLayer = CALayer()
     private let playedLayer = CALayer()
     private let head = CALayer()          // playhead: always on the hero, on hover/drag in the player bar
@@ -35,23 +39,30 @@ final class SmoothWaveView: NSView {
     private var position = 0.0, duration = 0.0, playing = false
     private var hover = false { didSet { if hover != oldValue { redraw(); apply(force: true) } } }
     private var dragging: Double? { didSet { apply(force: true) } }
-    private var drawnSize: CGSize = .zero
+    private var placed: CGSize = .zero
     private var tracking: NSTrackingArea?
+    // the change of track (0.14.0)
+    private var flowSub: AnyCancellable?
+    private weak var flow: TrackFlow?
+    private(set) var run: FlowRun?
+    private var tail: FlowStage?, spot: FlowStage?
+    private var waiting: TrackFlow.Wave?
+    private var patience: Timer?
+    /// How long a plain change waits for the new waveform.
+    static let wait = 1.2
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer?.masksToBounds = false
-        for l in [restLayer, playedLayer, head, headGlow] {
+        for l in [front, restLayer, playedLayer, head, headGlow] {
             l.anchorPoint = .zero
-            l.actions = ["position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "opacity": NSNull()]
+            l.actions = ["position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "opacity": NSNull(), "hidden": NSNull(), "mask": NSNull()]
         }
         playedLayer.masksToBounds = true
         playedLayer.contentsGravity = .left        // the picture keeps its size; the layer's width shows part of it
-        layer?.addSublayer(restLayer)
-        layer?.addSublayer(playedLayer)
-        layer?.addSublayer(headGlow)
-        layer?.addSublayer(head)
+        layer?.addSublayer(front)
+        for l in [restLayer, playedLayer, headGlow, head] { front.addSublayer(l) }
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
@@ -67,7 +78,9 @@ final class SmoothWaveView: NSView {
 
     override func layout() {
         super.layout()
-        if bounds.size != drawnSize { redraw(); apply(force: true) }
+        guard bounds.size != placed else { return }        // not `drawnSize`: a waveform that comes first draws in the new size, but nothing is placed yet
+        placed = bounds.size
+        endFlow(); redraw(); apply(force: true)
     }
 
     override func viewDidChangeBackingProperties() {
@@ -81,23 +94,25 @@ final class SmoothWaveView: NSView {
         let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
         addTrackingArea(t); tracking = t
     }
-    override func mouseEntered(with event: NSEvent) { if style == .player { hover = true } }
+    override func mouseEntered(with event: NSEvent) { if style != .hero { hover = true } }
     override func mouseExited(with event: NSEvent) { hover = false }
 
     // MARK: Drawing the two pictures (only when size, bars or colours change)
 
     private func redraw() {
-        drawnSize = bounds.size
         if drawsStill { needsDisplay = true; return }
         guard bounds.width > 1, bounds.height > 1 else { return }
         let scale = window?.backingScaleFactor ?? 2
-        let restColor = style == .player ? rest.withAlphaComponent(rest.alphaComponent * (hover ? 1.6 : 1)) : rest
+        let restColor = style == .player && !line ? rest.withAlphaComponent(rest.alphaComponent * (hover ? 1.6 : 1)) : rest
         restLayer.contents = picture(restColor, scale: scale)
         playedLayer.contents = picture(accent, scale: scale)
         for l in [restLayer, playedLayer] { l.contentsScale = scale }
+        front.frame = bounds
         restLayer.frame = bounds
         playedLayer.frame = CGRect(x: 0, y: 0, width: playedLayer.bounds.width, height: bounds.height)
-        head.backgroundColor = (style == .hero ? accent : NSColor(Palette.ink)).cgColor
+        head.backgroundColor = (style == .hero ? accent : line ? .white : NSColor(Palette.ink)).cgColor
+        head.cornerRadius = line ? 6 : 0
+        head.shadowOpacity = line ? 0.4 : 0; head.shadowRadius = 3; head.shadowOffset = .zero
         headGlow.backgroundColor = accent.withAlphaComponent(0.25).cgColor
     }
 
@@ -112,7 +127,8 @@ final class SmoothWaveView: NSView {
         for r in barRects(size) {
             let radius: CGFloat
             switch style {
-            case .player: radius = gothic ? 0 : 1
+            case _ where line: radius = r.height / 2
+            case .player, .line: radius = gothic ? 0 : 1
             case .hero: radius = round ? r.width / 2 : 0
             }
             if radius > 0 { ctx.addPath(CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil)); ctx.fillPath() }
@@ -121,10 +137,16 @@ final class SmoothWaveView: NSView {
         return ctx.makeImage()
     }
 
+    /// No waveform here: a plain line.
+    private var line: Bool { style == .line || style == .player && bars.isEmpty }
+
     /// The bars, in the same layout the views used before (Canvas in the player bar, draw() on Home).
     private func barRects(_ size: CGSize) -> [CGRect] {
         switch style {
-        case .player:
+        case _ where line:
+            let h: CGFloat = hover || dragging != nil ? 6 : 4
+            return [CGRect(x: 0, y: (size.height - h) / 2, width: size.width, height: h)]
+        case .player, .line:
             let n = max(1, min(bars.count, Int(size.width / 3)))
             let step = size.width / CGFloat(n)
             return (0..<n).map { i in
@@ -166,6 +188,124 @@ final class SmoothWaveView: NSView {
         }
     }
 
+    // MARK: Another track (0.14.0): the new waveform comes over the old one, whose end plays out on the right
+
+    func bind(_ f: TrackFlow) {
+        flow = f
+        flowSub = f.events.sink { [weak self] e in self?.take(e) }
+    }
+
+    private func take(_ e: TrackFlow.Event) {
+        switch e {
+        case .began(let w): begin(w)
+        case .moved: if let flow, let r = run, r.follows, r.wave.id == flow.wave?.id { r.seat(flow.clock) }
+        }
+    }
+
+    private func barsChanged(_ old: [Double]) {
+        redraw()
+        guard !bars.isEmpty else { return }
+        if let w = waiting { go(w); return }
+        // a waveform that comes after its track: it appears instead of jumping in
+        guard old.isEmpty, !drawsStill, FlowMotion.now(self) != .none else { return }
+        for l in [restLayer, playedLayer] {
+            let t = CATransition(); t.type = .fade; t.duration = 0.25
+            l.add(t, forKey: "appear")
+        }
+    }
+
+    /// Keeps the old waveform in sight as it is. The new track is not in the clock yet.
+    private func begin(_ w: TrackFlow.Wave) {
+        guard !drawsStill, duration > 0, bounds.width > 1, FlowMotion.now(self) != .none else { endFlow(); return }
+        if waiting != nil, !w.mixing { waiting = w; bePatient(); return }        // Next once more: the track between was never seen
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        // in the middle of a wave: what is seen now stays, stopped where it is
+        var before: (tail: FlowStage, mask: FlowStage)?
+        if let run, let tail, let mask = front.mask as? FlowStage {
+            let now = CACurrentMediaTime(), stopped = FlowClock(elapsed: run.clock.elapsed(at: now), at: now, rate: 0)
+            tail.seat(stopped); mask.seat(stopped)
+            tail.sublayers?.filter { $0 is FlowStage }.forEach { $0.removeFromSuperlayer() }      // the one before that is let go
+            before = (tail, mask)
+            self.tail = nil; front.mask = nil
+        }
+        endFlow()
+        let t = FlowStage(); t.frame = bounds
+        let r = CALayer(), p = CALayer(), whole = CALayer()
+        r.contents = restLayer.contents; r.contentsScale = restLayer.contentsScale; r.frame = restLayer.frame
+        p.contents = playedLayer.contents; p.contentsScale = playedLayer.contentsScale; p.contentsGravity = .left; p.masksToBounds = true
+        p.anchorPoint = .zero; p.frame = CGRect(x: 0, y: 0, width: bounds.width * CGFloat(shownFraction), height: bounds.height)
+        if let before { t.addSublayer(before.tail) }
+        whole.frame = bounds; whole.mask = before?.mask
+        whole.addSublayer(r); whole.addSublayer(p); t.addSublayer(whole)
+        if w.mixing, w.tail > 0 { FlowStage.move(p, "bounds.size.width", p.bounds.width, bounds.width, over: w.tail) }
+        layer?.insertSublayer(t, below: front)
+        tail = t
+        t.seat(FlowClock())
+        front.isHidden = true
+        CATransaction.commit()
+        if w.mixing { go(w); return }
+        waiting = w
+        bePatient()
+    }
+
+    private func bePatient() {
+        patience?.invalidate()
+        let timer = Timer(timeInterval: Self.wait, repeats: false) { [weak self] _ in MainActor.assumeIsolated { if let self, let w = self.waiting { self.go(w) } } }
+        RunLoop.main.add(timer, forMode: .common); patience = timer
+    }
+
+    private func go(_ w: TrackFlow.Wave) {
+        waiting = nil; patience?.invalidate(); patience = nil
+        let motion = FlowMotion.now(self)
+        guard let tail, motion != .none else { endFlow(); return }
+        let r = FlowRun.make(w, flow, motion) { [weak self] r in if let self, self.run === r { self.endFlow() } }
+        let s = r.wave.seconds, b = bounds
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        let cover = FlowStage(); cover.frame = b
+        front.mask = cover
+        front.isHidden = false
+        if motion == .fade {
+            let l = CALayer(); l.frame = b; l.backgroundColor = .black
+            cover.addSublayer(l)
+            FlowStage.move(l, "opacity", 0, 1, over: s)
+            for l in tail.sublayers ?? [] { FlowStage.move(l, "opacity", 1, 0, over: s) }
+        } else {
+            let edge = FlowEdge(SQDesign.look == .cute ? .pixel : .soft, b.size, soft: style == .hero ? 0.07 : 0.05)
+            cover.addSublayer(edge.mask(over: s))
+            tail.mask = edge.mask(over: s, leaving: true)
+            if !SQDesign.plain {                    // a light of the accent colour where the two meet
+                let place = FlowStage(); place.frame = b
+                let g = CAGradientLayer(), size = b.height * (style == .hero ? 1.9 : 2.8)
+                g.type = .radial; g.startPoint = CGPoint(x: 0.5, y: 0.5); g.endPoint = CGPoint(x: 1, y: 1)
+                g.colors = [accent.withAlphaComponent(0.3).cgColor, accent.withAlphaComponent(0).cgColor]
+                g.bounds = CGRect(x: 0, y: 0, width: size, height: b.height); g.position = CGPoint(x: edge.place(0), y: b.midY)
+                FlowStage.move(g, "position.x", edge.place(0), edge.place(1), over: s)
+                FlowStage.steps(g, "opacity", FlowStage.swell(sharp: 2), over: s)
+                place.addSublayer(g)
+                layer?.addSublayer(place)
+                spot = place
+                r.add(place)
+            }
+        }
+        r.add(tail); r.add(cover)
+        CATransaction.commit()
+        run = r
+    }
+
+    private func endFlow() {
+        waiting = nil; patience?.invalidate(); patience = nil
+        run?.stop(); run = nil
+        guard tail != nil || spot != nil || front.mask != nil || front.isHidden else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        tail?.removeFromSuperlayer(); tail = nil
+        spot?.removeFromSuperlayer(); spot = nil
+        front.mask = nil; front.isHidden = false
+        CATransaction.commit()
+    }
+
+    /// Checks: where the edge of the wave stands by the layers themselves, 0...1 (nil: no wave).
+    var edgeForTests: Double? { run == nil ? nil : (front.mask as? FlowStage).map { min(1, max(0, $0.elapsed / (run?.wave.seconds ?? 1))) } }
+
     // MARK: Moving the played part
 
     /// The played fraction shown right now (mid-animation included).
@@ -193,10 +333,11 @@ final class SmoothWaveView: NSView {
         let showHead: Bool
         switch style {
         case .hero: showHead = target > 0
-        case .player: showHead = live && duration > 0 && (hover || dragging != nil)
+        case .player, .line: showHead = live && duration > 0 && (hover || dragging != nil)
         }
-        let headW: CGFloat = style == .hero ? 2 : 1.5
-        head.frame = CGRect(x: W * CGFloat(target) - headW / 2, y: 0, width: headW, height: h)
+        let headW: CGFloat = style == .hero ? 2 : line ? 12 : 1.5
+        head.frame = line ? CGRect(x: W * CGFloat(target) - 6, y: (h - 12) / 2, width: 12, height: 12)
+                          : CGRect(x: W * CGFloat(target) - headW / 2, y: 0, width: headW, height: h)
         headGlow.frame = CGRect(x: W * CGFloat(target) - 3, y: 0, width: 6, height: h)
         head.opacity = showHead ? 1 : 0
         headGlow.opacity = showHead && style == .hero ? 1 : 0
@@ -220,6 +361,11 @@ final class SmoothWaveView: NSView {
 
     // MARK: Seeking
 
+    /// The windows move by their background; this is not background.
+    override var mouseDownCanMoveWindow: Bool { false }
+    /// The small window takes the first click even when another app is in front.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { style == .line }
+
     private func fraction(_ e: NSEvent) -> Double {
         let p = convert(e.locationInWindow, from: nil)
         return min(1, max(0, Double(p.x / max(1, bounds.width))))
@@ -238,18 +384,20 @@ final class SmoothWaveView: NSView {
     }
 }
 
-/// The player bar's waveform seek bar (stage 20c: replaces the SwiftUI Canvas that redrew every second).
+/// The player bar's waveform seek bar (stage 20c: replaces the SwiftUI Canvas that redrew every second). Without a waveform: a line.
 struct SmoothWaveSeekBar: NSViewRepresentable {
     let clock: PlaybackClock
+    let flow: TrackFlow
     let bars: [Double]
     let accent: Color
+    var style = WaveStyle.player
     var onSeek: (Double) -> Void
 
     func makeNSView(context: Context) -> SmoothWaveView {
         let v = SmoothWaveView()
-        v.style = .player
+        v.style = style
         v.dragToSeek = true
-        v.bind(clock)
+        v.bind(clock); v.bind(flow)
         return v
     }
 
@@ -257,7 +405,7 @@ struct SmoothWaveSeekBar: NSViewRepresentable {
         v.gothic = SQDesign.look == .gothic
         v.bars = bars
         v.accent = NSColor(accent)
-        v.rest = NSColor(Palette.ink.opacity(0.2))
+        v.rest = NSColor(Palette.ink.opacity(style == .line || bars.isEmpty ? 0.14 : 0.2))
         v.onSeek = onSeek
     }
 }

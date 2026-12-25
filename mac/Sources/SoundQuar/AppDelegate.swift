@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         mainWindow.nowPlaying.onChange = { discord.update($0) }
         applyDiscordSettings()
         mainWindow.mini.applyHotKey()
+        mainWindow.startAccess()                            // before the first page: how to reach SoundCloud (Access/)
         mainWindow.load()
         mainWindow.show()
         SplashOverlay.show(in: mainWindow.window)          // ASCII hands while the app loads underneath

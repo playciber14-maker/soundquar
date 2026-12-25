@@ -15,6 +15,8 @@
 /* the queue screen floats over the page: (almost) solid, so the page does not show through its rows */
 :root[data-preset='classic'] .sq-queue.sq-panel { background: color-mix(in srgb, var(--color-surface) 95%, transparent); }
 :root[data-preset='glitch'] .sq-queue.sq-panel { background: color-mix(in srgb, var(--color-surface) 97%, transparent); }
+/* a card over everything (the new playlist) is solid in every look */
+:root[data-preset='classic'] .sq-solid.sq-panel, :root[data-preset='glitch'] .sq-solid.sq-panel, :root[data-preset='ribs'] .sq-solid.sq-panel, :root[data-preset='gothic'] .sq-solid.sq-panel { background: var(--color-surface); backdrop-filter: none; }
 
 /* ---------- buttons ---------- */
 .sq-btn { position: relative; isolation: isolate; display: inline-flex; align-items: center; justify-content: center; gap: .5rem; cursor: pointer; transition: transform .12s ease, background-color .12s, color .12s, box-shadow .12s; white-space: nowrap; }
@@ -92,8 +94,8 @@
 :root[data-preset='cute'] .sq-cover img { image-rendering: pixelated; filter: contrast(1.05) saturate(1.1); }
 :root[data-preset='cute'] .sq-cover::after { content: ''; position: absolute; inset: 0; pointer-events: none; background-image: radial-gradient(rgba(255, 79, 154, .28) 1px, transparent 1.2px); background-size: 6px 6px; transition: opacity .25s; }
 :root[data-preset='cute'] .group:hover .sq-cover::after, :root[data-preset='cute'] .sq-cover[data-live='true']::after { opacity: 0; }
-:root[data-preset='cute'] .sq-cover canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; transition: opacity .25s; }
-:root[data-preset='cute'] .group:hover .sq-cover canvas, :root[data-preset='cute'] .sq-cover[data-live='true'] canvas, :root[data-preset='cute'] .sq-cover:hover canvas { opacity: 0; }
+:root[data-preset='cute'] .sq-cover canvas:not(.sq-flow) { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; transition: opacity .25s; }
+:root[data-preset='cute'] .group:hover .sq-cover canvas:not(.sq-flow), :root[data-preset='cute'] .sq-cover[data-live='true'] canvas:not(.sq-flow), :root[data-preset='cute'] .sq-cover:hover canvas:not(.sq-flow) { opacity: 0; }
 /* Y2K: a glossy shine over the top half */
 :root[data-preset='y2k'] .sq-cover::after { content: ''; position: absolute; left: -25%; width: 150%; top: -62%; height: 90%; border-radius: 50%; pointer-events: none; background: linear-gradient(180deg, rgba(255, 255, 255, .42), rgba(255, 255, 255, .04)); }
 /* Glitchcore: over-exposed, a short glitch shift on hover and for the playing track */

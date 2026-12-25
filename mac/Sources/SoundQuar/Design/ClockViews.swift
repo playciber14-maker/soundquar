@@ -12,6 +12,7 @@ import SwiftUI
 /// Drawn by `SmoothWaveView`: the played part slides smoothly between the once-a-second reports (stage 20c).
 struct ClockWaveform: NSViewRepresentable {
     let clock: PlaybackClock
+    let flow: TrackFlow
     let live: Bool
     let bars: [Double]
     let accent: Color
@@ -21,7 +22,7 @@ struct ClockWaveform: NSViewRepresentable {
         let v = SmoothWaveView()
         v.style = .hero
         v.dragToSeek = false
-        v.bind(clock)
+        v.bind(clock); v.bind(flow)
         return v
     }
 

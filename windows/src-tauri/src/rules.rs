@@ -75,6 +75,26 @@ pub fn classify_api_target(target: &str) -> Result<ApiKind, String> {
     }
 }
 
+/// The site's own limits for a playlist (its public code, 2026-12-25).
+const MAX_PLAYLIST_TRACKS: usize = 500;
+const MAX_PLAYLIST_TITLE: usize = 255;
+/// The largest number the app sends as an id.
+const MAX_ID: u64 = 999_999_999_999_999;
+
+/// Track numbers written out again as "[1,2,3]": positive, each once, no more than a playlist can hold.
+fn track_list(v: &Value) -> Option<String> {
+    let list = v.as_array()?;
+    if list.len() > MAX_PLAYLIST_TRACKS {
+        return None;
+    }
+    let ids: Vec<u64> = list.iter().map(|x| x.as_u64().filter(|n| (1..=MAX_ID).contains(n))).collect::<Option<_>>()?;
+    let once: std::collections::HashSet<u64> = ids.iter().copied().collect();
+    if once.len() != ids.len() {
+        return None;
+    }
+    Some(format!("[{}]", ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",")))
+}
+
 /// Builds the one line of JavaScript for a command of the app's window, or says why it is refused.
 /// Names and argument shapes are fixed; strings and numbers are written with serde_json, so nothing
 /// from the arguments can turn into code.
@@ -112,7 +132,8 @@ pub fn build_call(name: &str, args: &Value) -> Result<String, String> {
             };
             Ok(format!("window.__sqFetch ? window.__sqFetch({}, {}, \"{kind}\") : 0", lit(&arr[0])?, lit(&arr[1])?))
         }
-        // The own player's two writes (0.7.0): a played track and a like. Plain positive numbers only; the page side checks again.
+        // The writes to the account: a played track and a like (0.7.0), a new playlist and the tracks of an own one (0.14.0).
+        // Plain positive numbers, a title and yes/no only; the page side checks again.
         "apiWrite" => {
             let id = arr.first().and_then(Value::as_str).ok_or("bad_args")?;
             let op = arr.get(1).and_then(Value::as_str).ok_or("bad_args")?;
@@ -121,7 +142,7 @@ pub fn build_call(name: &str, args: &Value) -> Result<String, String> {
             }
             let num = |i: usize| -> Result<u64, String> {
                 match arr.get(i).and_then(Value::as_u64) {
-                    Some(n) if (1..=999_999_999_999_999).contains(&n) => Ok(n),
+                    Some(n) if (1..=MAX_ID).contains(&n) => Ok(n),
                     _ => Err("bad_args".into()),
                 }
             };
@@ -134,6 +155,20 @@ pub fn build_call(name: &str, args: &Value) -> Result<String, String> {
                     let (user, track) = (num(2)?, num(3)?);
                     let on = arr.get(4).and_then(Value::as_bool).ok_or("bad_args")?;
                     Ok(format!("window.__sqWrite ? window.__sqWrite({}, \"like\", {user}, {track}, {on}) : 0", lit(&arr[0])?))
+                }
+                "newPlaylist" if arr.len() == 5 => {
+                    let title = arr.get(2).and_then(Value::as_str).ok_or("bad_args")?;
+                    if title.trim().is_empty() || title.encode_utf16().count() > MAX_PLAYLIST_TITLE || title.chars().any(char::is_control) {
+                        return Err("bad_title".into());
+                    }
+                    let private = arr.get(3).and_then(Value::as_bool).ok_or("bad_args")?;
+                    let tracks = track_list(&arr[4]).ok_or("bad_args")?;
+                    Ok(format!("window.__sqWrite ? window.__sqWrite({}, \"newPlaylist\", {}, {tracks}, {private}) : 0", lit(&arr[0])?, lit(&arr[2])?))
+                }
+                "setTracks" if arr.len() == 4 => {
+                    let playlist = num(2)?;
+                    let tracks = track_list(&arr[3]).filter(|t| t != "[]").ok_or("bad_args")?;
+                    Ok(format!("window.__sqWrite ? window.__sqWrite({}, \"setTracks\", {playlist}, {tracks}, false) : 0", lit(&arr[0])?))
                 }
                 _ => Err("bad_args".into()),
             }
@@ -260,5 +295,33 @@ mod tests {
         ] {
             assert!(build_call("apiWrite", &bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn playlist_write_calls() {
+        assert_eq!(build_call("apiWrite", &json!(["w1", "newPlaylist", "Ночь \"1\"", true, [3, 1]])).unwrap(),
+            "window.__sqWrite ? window.__sqWrite(\"w1\", \"newPlaylist\", \"Ночь \\\"1\\\"\", [3,1], true) : 0");
+        assert!(build_call("apiWrite", &json!(["w1", "newPlaylist", "a", false, []])).unwrap().ends_with("\"a\", [], false) : 0"));
+        assert_eq!(build_call("apiWrite", &json!(["w2", "setTracks", 44, [3, 1, 2]])).unwrap(), "window.__sqWrite ? window.__sqWrite(\"w2\", \"setTracks\", 44, [3,1,2], false) : 0");
+        let full: Vec<u64> = (1..=500).collect();
+        assert!(build_call("apiWrite", &json!(["w", "setTracks", 44, full])).is_ok());
+        assert!(build_call("apiWrite", &json!(["w", "newPlaylist", "я".repeat(255), true, []])).is_ok());
+        let more: Vec<u64> = (1..=501).collect();
+        for bad in [
+            json!(["w", "setTracks", 44, []]), json!(["w", "setTracks", 0, [1]]), json!(["w", "setTracks", "44/../me", [1]]), json!(["w", "setTracks", 44, more]),
+            json!(["w", "setTracks", 44, [1, 1]]), json!(["w", "setTracks", 44, [1, "2"]]), json!(["w", "setTracks", 44, [1.5]]), json!(["w", "setTracks", 44, [0]]),
+            json!(["w", "setTracks", 44, 1]), json!(["w", "setTracks", 44]), json!(["w", "setTracks", 44, [1], 2]), json!(["w", "setTracks", 44, null]),
+            json!(["w", "newPlaylist", "", true, []]), json!(["w", "newPlaylist", "  ", true, []]), json!(["w", "newPlaylist", "a\nb", true, []]),
+            json!(["w", "newPlaylist", "я".repeat(256), true, []]), json!(["w", "newPlaylist", 5, true, []]), json!(["w", "newPlaylist", "a", "true", []]),
+            json!(["w", "newPlaylist", "a", true]), json!(["w", "newPlaylist", "a", true, [1, 1]]), json!(["w", "newPlaylist", "a", true, "x"]),
+            json!(["w", "deletePlaylist", 44]), json!(["bad id", "setTracks", 44, [1]]),
+        ] {
+            assert!(build_call("apiWrite", &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn playlist_reads() {
+        assert_eq!(classify_api_target("/playlists/77?representation=full"), Ok(ApiKind::Api));
     }
 }

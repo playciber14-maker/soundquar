@@ -6,12 +6,15 @@ import { SLEEP_MINUTES, type SleepMode } from '../lib/sleep';
 import { formatTime } from '../lib/player';
 import { usePosition } from './usePosition';
 import { Cover } from './art';
+import { BarsWave } from './flow/BarsWave';
+import { NameSwap } from './flow/NameSwap';
 import { Sprite } from './ornaments';
 import { useDesign } from './design';
 import * as I from './icons';
 import { PencilNames, RecordView, SpineSeek } from '../ribs/Spine';
 import { setCurtain } from '../ribs/xray/engine';
 
+const NO_BARS: number[] = [];
 const useView = (s: PlayerLike) => useSyncExternalStore(s.subscribeView, s.getView);
 const useSleep = (s: PlayerLike) => useSyncExternalStore(s.subscribeSleep, s.getSleep);
 const sameMode = (a: SleepMode | null, b: SleepMode) => !!a && a.kind === b.kind && (a.kind !== 'minutes' || (b.kind === 'minutes' && a.minutes === b.minutes));
@@ -85,12 +88,13 @@ export function SleepButton({ s, size = 30, up = true }: { s: PlayerLike; size?:
 
 /** A thin seek bar: click or drag, the seek is sent when the pointer is released. */
 function MiniSeek({ s, times = true }: { s: PlayerLike; times?: boolean }) {
-  const { pos, duration } = usePosition(s, 10);
+  const { pos, duration } = usePosition(s, 10), t = useView(s).track, id = t.url || t.title;
   const [drag, setDrag] = useState<number | null>(null);
   const dragRef = useRef<number | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const frac = (e: React.PointerEvent) => { const r = ref.current!.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); };
   const set = (v: number | null) => { dragRef.current = v; setDrag(v); };
+  useEffect(() => { dragRef.current = null; setDrag(null); }, [id]);      // a drag that began on one track does not move the next one
   const shown = drag ?? (duration > 0 ? pos / duration : 0);
   return (
     <div className="flex w-full items-center gap-2">
@@ -105,7 +109,8 @@ function MiniSeek({ s, times = true }: { s: PlayerLike; times?: boolean }) {
           if (e.key === 'ArrowRight') s.seek(Math.min(1, (pos + 5) / duration));
           if (e.key === 'ArrowLeft') s.seek(Math.max(0, (pos - 5) / duration));
         }}>
-        <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-fade/12 transition-[height] group-hover:h-1.5">
+        <BarsWave flow={s} id={id} bars={NO_BARS} progress={shown} line />
+        <div className="sq-line absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-fade/12 transition-[height] group-hover:h-1.5">
           <div className="h-full rounded-full bg-accent" style={{ width: `${shown * 100}%` }} />
         </div>
       </div>
@@ -142,8 +147,10 @@ function Names({ s, big }: { s: PlayerLike; big?: boolean }) {
   const { preset } = useDesign();
   return (
     <div className={`min-w-0 transition-opacity ${v.skipping ? 'opacity-40' : ''} ${big ? 'text-center' : ''}`}>
+      <NameSwap flow={s} id={v.track.url || v.track.title}>
       <div className={`truncate font-semibold ${big ? 'text-[19px]' : 'text-[13.5px]'}`} style={{ fontFamily: 'var(--font-display)' }} title={v.track.title}>{v.track.title || 'Ничего не играет'}</div>
       <div className={`truncate text-ink-3 ${big ? 'text-sm' : 'text-[11.5px]'} ${preset === 'gothic' ? 'font-label uppercase' : ''}`}>{v.track.artist}</div>
+      </NameSwap>
     </div>
   );
 }
@@ -154,7 +161,7 @@ function MiniTime({ s, end }: { s: PlayerLike; end?: boolean }) {
 }
 
 /** The card itself: a big cover, the names, the seek bar and the controls. */
-export function MiniCard({ s, bars, onClose, onDetach }: { s: PlayerLike; bars: number[]; onClose: () => void; onDetach: () => void }) {
+export function MiniCard({ s, bars, plus, onClose, onDetach }: { s: PlayerLike; bars: number[]; plus?: ReactNode; onClose: () => void; onDetach: () => void }) {
   const v = useView(s);
   const ribs = useDesign().preset === 'ribs';
   return (
@@ -171,24 +178,25 @@ export function MiniCard({ s, bars, onClose, onDetach }: { s: PlayerLike; bars: 
         <div className="flex w-full items-center gap-2"><MiniTime s={s} /><SpineSeek s={s} bars={bars} height={28} className="flex-1" /><MiniTime s={s} end /></div>
       </> : <>
         <div className="aspect-square" style={{ width: 'min(300px, calc(100vh - 340px))' }}>
-          <Cover url={v.track.artwork || null} title={v.track.title} size="t500x500" live className="size-full shadow-[0_12px_30px_rgba(0,0,0,.35)]" />
+          <Cover url={v.track.artwork || null} title={v.track.title} size="t500x500" live flow={s} className="size-full shadow-[0_12px_30px_rgba(0,0,0,.35)]" />
         </div>
         <div className="w-full"><Names s={s} big /></div>
         <MiniSeek s={s} />
       </>}
       <div className="flex w-full items-center justify-between pb-2">
-        <LikeBtn s={s} />
+        {/* both sides are equally wide, so the play button stays in the middle */}
+        <div className="flex w-[68px] items-center"><LikeBtn s={s} />{plus}</div>
         <RoundBtn label="Предыдущий" onClick={() => s.previous()}><I.Prev size={18} fill /></RoundBtn>
         <PlayBig s={s} size={56} />
         <RoundBtn label="Следующий" onClick={() => s.next()}><I.Next size={18} fill /></RoundBtn>
-        <SleepButton s={s} size={34} />
+        <div className="flex w-[68px] justify-end"><SleepButton s={s} size={34} /></div>
       </div>
     </div>
   );
 }
 
 /** The card over the main window: the background blurs smoothly. Esc, a click beside the card or ✕ close it. */
-export function MiniOverlay({ s, bars, open, onClose, onDetach }: { s: PlayerLike; bars: number[]; open: boolean; onClose: () => void; onDetach: () => void }) {
+export function MiniOverlay({ s, bars, plus, open, onClose, onDetach }: { s: PlayerLike; bars: number[]; plus?: ReactNode; open: boolean; onClose: () => void; onDetach: () => void }) {
   const reduce = useReducedMotion();
   const overlay = useRef<HTMLDivElement>(null);
   useEffect(() => { if (!open) return undefined; setCurtain(overlay.current); return () => setCurtain(null); }, [open]);
@@ -211,7 +219,7 @@ export function MiniOverlay({ s, bars, open, onClose, onDetach }: { s: PlayerLik
           onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
         >
           <motion.div initial={reduce ? false : { opacity: 0, scale: 0.94, y: 12 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }} transition={t}>
-            <MiniCard s={s} bars={bars} onClose={onClose} onDetach={onDetach} />
+            <MiniCard s={s} bars={bars} plus={plus} onClose={onClose} onDetach={onDetach} />
           </motion.div>
         </motion.div>
       )}
@@ -267,7 +275,7 @@ function PlainMini({ s, onClose, onBack }: { s: PlayerLike; onClose: () => void;
   return (
     <div data-tauri-drag-region className="group relative flex h-full w-full items-center gap-3 overflow-hidden bg-gradient-to-b from-content-top to-content-bottom px-3 py-2.5">
       <button type="button" onDoubleClick={onBack} title="Двойной клик: открыть SoundQuar" aria-label="Открыть SoundQuar" className="shrink-0">
-        <Cover url={v.track.artwork || null} title={v.track.title} size="t200x200" live className="size-[92px] !rounded-lg" />
+        <Cover url={v.track.artwork || null} title={v.track.title} size="t200x200" live flow={s} className="size-[92px] !rounded-lg" />
       </button>
       <div data-tauri-drag-region className="flex min-w-0 flex-1 flex-col justify-between self-stretch">
         {choosing ? (

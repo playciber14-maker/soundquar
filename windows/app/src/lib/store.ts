@@ -7,6 +7,7 @@ import { SleepTimer, type SleepEffect, type SleepMode, type SleepPlayback } from
 import { routeSystemKey, type SystemKey } from './keys';
 import { followingRepeat, storedRepeat, type RepeatMode } from './native/queue';
 import type { QueueSnapshot } from './native/playback';
+import { TrackFlow, isFlowSignal, type FlowComing } from './flow';
 
 /** The queue screen with nothing in it. */
 export const NO_QUEUE: QueueSnapshot = { current: null, upcoming: [], repeat: 'off', continues: false };
@@ -77,8 +78,11 @@ export class PlayerStore {
   readonly sleep: SleepTimer;
   private queue: QueueSnapshot = NO_QUEUE;
   private queueSubs = new Set<() => void>();
+  /** The change of one track into another, for the pictures (flow.ts). */
+  private flow: TrackFlow;
 
   constructor(private t: Transport, private store: KeyValue = webStorage(), private now: () => number = () => Date.now()) {
+    this.flow = new TrackFlow(this.now);
     const savedVol = Number(store.get('sq.volume'));
     this.view = {
       track: this.trackOf(this.shown), hasTrack: false, skipping: false, starting: false, notice: null,
@@ -107,6 +111,8 @@ export class PlayerStore {
   subscribeClock = (cb: () => void) => { this.clockSubs.add(cb); return () => { this.clockSubs.delete(cb); }; };
   getQueue = () => this.queue;
   subscribeQueue = (cb: () => void) => { this.queueSubs.add(cb); return () => { this.queueSubs.delete(cb); }; };
+  getFlow = () => this.flow.getFlow();
+  subscribeFlow = (cb: () => void) => this.flow.subscribeFlow(cb);
 
   private trackOf(s: SiteState): Omit<SiteState, 'position'> {
     const { position: _p, ...rest } = s;
@@ -136,6 +142,12 @@ export class PlayerStore {
   // ---- from the site ------------------------------------------------------------------------
   private onMessage(m: unknown) {
     if (isSiteState(m)) return this.onState(m);
+    if (m && typeof m === 'object' && 'flow' in m) {           // told before the state that changes the track
+      const f = (m as { flow: unknown }).flow;
+      if (isFlowSignal(f)) this.flow.take(f);
+      return;
+    }
+    if (m && typeof m === 'object' && 'coming' in m) { this.flow.coming((m as { coming: FlowComing | null }).coming); return; }
     if (m && typeof m === 'object' && 'queue' in m) {          // the own player's queue changed (the queue screen)
       const q = (m as { queue: QueueSnapshot | null }).queue;
       this.queue = q && Array.isArray(q.upcoming) ? q : NO_QUEUE;

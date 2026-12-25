@@ -35,8 +35,14 @@ final class XRayRenderer {
 
     /// The cut of the record: louder places of the song leave brighter grooves.
     func cut(_ bars: [Double]) {
-        groove = XRayModel.heights(bars, 96).map { [0.04, 0.07, 0.11, 0.17][min(3, Int($0 * 3.999))] }
+        groove = Self.grooves(bars)
     }
+    /// Between two songs: the new cut goes from the rim inwards.
+    func cut(_ bars: [Double], over old: [Double], _ p: Double) {
+        let a = Self.grooves(old), b = Self.grooves(bars), k = Int(p * 96)
+        groove = (0..<96).map { $0 < k ? b[$0] : a[$0] }
+    }
+    private static func grooves(_ bars: [Double]) -> [Float] { XRayModel.heights(bars, 96).map { [0.04, 0.07, 0.11, 0.17][min(3, Int($0 * 3.999))] } }
 
     private func densities(_ cmd: MTLCommandBuffer, _ pose: XRayPose, into tex: MTLTexture, size: SIMD2<Float>) {
         let p = MTLRenderPassDescriptor()

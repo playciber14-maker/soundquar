@@ -149,6 +149,18 @@ export class PlaylistModel {
     await this.loadMore();
   }
 
+  /** A track was put at the end of playlist `id` in the app: its page follows, open or not. */
+  noteAdded(t: Track, id: number) {
+    const key = String(id), open = this.view.info?.ref.id === key, old = this.cache.get(key);
+    if (old) {
+      if (old.ids.includes(t.id)) return;
+      const info = { ...old, ids: [...old.ids, t.id], durationMs: old.durationMs === null ? null : old.durationMs + t.durationMs };
+      this.cache.set(key, info);
+      this.pool.remember([t]);
+      if (open && this.view.state === 'ready') { this.ids = info.ids; this.missing.delete(t.id); this.refresh({ info }); }
+    } else if (open && this.view.info) void this.open(this.view.info.ref);      // it was being read just now, or could not be read: read it anew
+  }
+
   /** The next batch of tracks that are not loaded yet (a call during a load waits for it). */
   loadMore(): Promise<void> {
     if (this.busy) return this.busy;

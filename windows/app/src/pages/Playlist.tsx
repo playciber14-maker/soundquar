@@ -8,7 +8,7 @@ import { siteOpen } from '../lib/tauri';
 import { Cover } from '../ui/art';
 import { Panel, plural } from '../ui/common';
 import * as I from '../ui/icons';
-import { useTrackMenu } from '../ui/QueuePanel';
+import { useTrackMenu } from '../ui/TrackMenu';
 import { useDesign } from '../ui/design';
 import { RibsPlaylist } from '../ribs/pages/Playlist';
 

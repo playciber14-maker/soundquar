@@ -7,7 +7,7 @@ import { KIND_LABELS, kindOf, type PlaylistRef, type PlaylistRow, type PlaylistV
 import type { PlayerStore } from '../../lib/store';
 import { hex } from '../../lib/design';
 import * as I from '../../ui/icons';
-import { useTrackMenu } from '../../ui/QueuePanel';
+import { useTrackMenu } from '../../ui/TrackMenu';
 import { useHover } from '../cards';
 import { WellField } from '../controls';
 import { hash } from '../disc';

@@ -1,7 +1,6 @@
 // The queue screen (0.9.1): what plays now and what comes next, above the player bar on the right. A click plays a track, ×
 // takes it out, the dots on the left drag it (or Alt+↑/↓ moves it). A long list draws only the rows in sight.
-// Also "Play next" / "Add to queue": the menu of a track (right click, or the menu key on a focused track).
-import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { PlayerStore } from '../lib/store';
 import type { Track } from '../lib/models';
@@ -12,78 +11,10 @@ import { Cover } from './art';
 import { Panel } from './common';
 import { useDesign } from './design';
 import * as I from './icons';
+import { useTrackMenu } from './TrackMenu';
 import { FilmNote, QUEUE_PLACE, QueueFilm, QueueVertebra, SpineMoves } from '../ribs/Queue';
 
 export const QUEUE_ROW = 52;
-
-// ---- the menu of a track ("Play next", "Add to queue") --------------------------------------------------------------
-type OpenMenu = (t: Track, x: number, y: number) => void;
-const TrackMenuContext = createContext<OpenMenu | null>(null);
-
-/** Props for a track's button: right click (or the menu key) opens "Play next" / "Add to queue". */
-export function useTrackMenu(t: Track) {
-  const open = useContext(TrackMenuContext);
-  return open ? {
-    onContextMenu: (e: React.MouseEvent) => {
-      e.preventDefault();
-      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      // the menu key gives no pointer place: the menu opens at the track
-      const x = e.clientX || r.left + 24, y = e.clientY || r.top + r.height / 2;
-      open(t, x, y);
-    },
-  } : {};
-}
-
-export function TrackMenuProvider({ store, children }: { store: PlayerStore; children: ReactNode }) {
-  const [menu, setMenu] = useState<{ t: Track; x: number; y: number } | null>(null);
-  const open = useMemo<OpenMenu>(() => (t, x, y) => setMenu({ t, x, y }), []);
-  return (
-    <TrackMenuContext.Provider value={open}>
-      {children}
-      <AnimatePresence>{menu && <TrackMenu key={`${menu.t.id}:${menu.x}:${menu.y}`} store={store} {...menu} onClose={() => setMenu(null)} />}</AnimatePresence>
-    </TrackMenuContext.Provider>
-  );
-}
-
-function TrackMenu({ store, t, x, y, onClose }: { store: PlayerStore; t: Track; x: number; y: number; onClose: () => void }) {
-  const box = useRef<HTMLDivElement>(null);
-  const first = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    first.current?.focus();
-    const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) onClose(); };
-    const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopImmediatePropagation(); onClose(); }
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        const items = [...(box.current?.querySelectorAll('button') ?? [])];
-        const i = items.indexOf(document.activeElement as HTMLButtonElement);
-        items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
-        e.preventDefault();
-      }
-    };
-    const gone = () => onClose();
-    document.addEventListener('pointerdown', away, true);
-    window.addEventListener('keydown', key, true);
-    window.addEventListener('blur', gone);
-    window.addEventListener('resize', gone);
-    return () => {
-      document.removeEventListener('pointerdown', away, true);
-      window.removeEventListener('keydown', key, true);
-      window.removeEventListener('blur', gone);
-      window.removeEventListener('resize', gone);
-    };
-  }, [onClose]);
-  const W = 220, H = 96;
-  const left = Math.max(8, Math.min(x, window.innerWidth - W - 8)), top = Math.max(8, Math.min(y, window.innerHeight - H - 8));
-  const pick = (next: boolean) => { store.enqueue(t, next); onClose(); };
-  const item = 'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-ink hover:bg-fade/10 focus-visible:bg-fade/10 focus-visible:outline-none';
-  return (
-    <motion.div ref={box} role="menu" aria-label={`Трек «${t.title}»`} initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.1 }}
-      className="fixed z-[60] rounded-xl border border-line bg-surface p-1 shadow-[0_10px_30px_rgba(0,0,0,.35)]" style={{ left, top, width: W }}>
-      <button ref={first} type="button" role="menuitem" className={item} onClick={() => pick(true)}><I.Next size={15} fill />Играть следующим</button>
-      <button type="button" role="menuitem" className={item} onClick={() => pick(false)}><I.QueueList size={15} />В очередь</button>
-    </motion.div>
-  );
-}
 
 // ---- the queue screen ----------------------------------------------------------------------------------------------
 function useQueue(s: PlayerStore) { return useSyncExternalStore(s.subscribeQueue, s.getQueue); }
@@ -246,16 +177,17 @@ function Row({ entry, current, dragging, onPlay, onRemove, onMove, onGrab }: {
 }) {
   const t = entry.track;
   const { preset } = useDesign();
+  const menu = useTrackMenu(t);
   return (
-    <div className={`group flex h-[52px] items-center gap-2 rounded-xl px-1 ${current ? 'bg-accent/15' : dragging ? 'bg-surface shadow-lg ring-1 ring-accent/40' : 'hover:bg-fade/5'}`}>
+    <div {...menu} className={`group flex h-[52px] items-center gap-2 rounded-xl px-1 ${current ? 'bg-accent/15' : dragging ? 'bg-surface shadow-lg ring-1 ring-accent/40' : 'hover:bg-fade/5'}`}>
       {onGrab ? (
         <span aria-hidden title="Перетащить" onPointerDown={(e) => { e.preventDefault(); onGrab(e); }}
           className="grid h-full w-5 shrink-0 cursor-grab touch-none place-items-center text-ink-3 opacity-40 group-hover:opacity-100 active:cursor-grabbing"><I.Grip size={14} /></span>
       ) : <span className="w-5 shrink-0" />}
-      <button type="button" disabled={current} onClick={onPlay} title={current ? undefined : 'Играть сейчас (Alt+↑/↓: переставить)'}
+      <button type="button" aria-disabled={current} onClick={onPlay} title={current ? undefined : 'Играть сейчас (Alt+↑/↓: переставить)'}
         aria-label={current ? `Сейчас играет: ${t.title}, ${t.artist}` : `Играть сейчас: ${t.title}, ${t.artist}`}
         onKeyDown={(e) => { if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && onMove) { e.preventDefault(); onMove(e.key === 'ArrowUp' ? -1 : 1); } }}
-        className="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:cursor-default">
+        className="flex min-w-0 flex-1 items-center gap-2.5 text-left aria-disabled:cursor-default">
         <Cover url={t.artworkUrl ?? t.artistAvatarUrl} title={t.title} size="t120x120" live={current} className="size-10 shrink-0 !rounded-lg" />
         <span className="min-w-0 flex-1">
           <span className={`block truncate text-sm font-semibold ${current ? (preset === 'y2k' ? 'text-ornament' : 'text-accent-2') : ''}`}>{t.title}</span>

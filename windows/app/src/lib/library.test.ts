@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { ApiClient } from './api';
 import { CACHE_VERSION, MemoryStore, loadCache, saveCache, type TextStore } from './cache';
 import { DataApi } from './data';
-import { LIBRARY_CACHE, LibraryModel, isSnapshot, type LibrarySnapshot } from './library';
+import { LIBRARY_CACHE, LibraryModel, isSnapshot, mergeNoted, type LibrarySnapshot } from './library';
 import type { Transport } from './store';
 
 const NOW = Date.parse('2026-11-26T15:00:00Z');
@@ -272,5 +272,33 @@ describe('saving helpers', () => {
     expect(snap).toBe(null);
     expect(isSnapshot(null)).toBe(false);
     expect(isSnapshot({ profile: { id: 1, username: 'a' } })).toBe(false);
+  });
+});
+
+describe('playlists changed in the app', () => {
+  const item = (id: number, n: number, art: string | null = null) => ({ id, title: `p${id}`, trackCount: n, artworkUrl: art, permalinkUrl: null, isAlbum: false, isPublic: false, ownerId: 42, ownerName: 'Me' });
+  const song = (id: number) => ({ id, title: `t${id}`, genre: null, tags: '', durationMs: 60_000, artworkUrl: `https://x/${id}.jpg`, permalinkUrl: null, playbackCount: 0, artist: 'a', artistAvatarUrl: null, artistId: 1, createdAt: null, displayDate: null, waveformUrl: null });
+  const shelf = (m = model) => m.getView().snapshot!.ownPlaylists.map((p) => [p.id, p.trackCount, p.artworkUrl?.split('/').at(-1) ?? null]);
+  test('a new one is first with the cover of its track, a filled one shows its new number', async () => {
+    await model.loadIfNeeded();
+    model.noteCreated(item(20, 1), song(5));
+    model.noteAdded(song(6), 1, 6);
+    model.noteAdded(song(6), 99, 6);
+    expect(shelf()).toEqual([[20, 1, '5.jpg'], [1, 6, expect.anything()]]);
+  });
+  test('a load that began before keeps the change, the next one believes the site', async () => {
+    await model.loadIfNeeded();
+    const again = model.refresh();
+    model.noteCreated(item(20, 1), null);
+    model.noteAdded(song(6), 1, 6);
+    await again;
+    expect(shelf().map((x) => x.slice(0, 2))).toEqual([[20, 1], [1, 6]]);
+    t += 1000;
+    await model.refresh();
+    expect(shelf().map((x) => x.slice(0, 2))).toEqual([[1, 5]]);
+  });
+  test('merge: never fewer tracks than were just written, a missing one is put first', () => {
+    expect(mergeNoted([item(1, 2)], [item(1, 3), item(2, 1)]).map((p) => [p.id, p.trackCount])).toEqual([[2, 1], [1, 3]]);
+    expect(mergeNoted([item(1, 9, 'a')], [item(1, 3, 'b')])).toEqual([item(1, 9, 'a')]);
   });
 });

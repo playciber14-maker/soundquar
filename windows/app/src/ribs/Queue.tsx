@@ -6,6 +6,7 @@ import type { Track } from '../lib/models';
 import type { QueueEntry } from '../lib/native/queue';
 import { formatTime } from '../lib/player';
 import * as I from '../ui/icons';
+import { useTrackMenu } from '../ui/TrackMenu';
 import { RIBS } from './film';
 import { useMoves } from './motion';
 import { form } from './plural';
@@ -47,14 +48,15 @@ export function QueueVertebra({ entry, current = false, dragging = false, onPlay
   entry: QueueEntry<Track>; current?: boolean; dragging?: boolean; onPlay?: () => void; onRemove?: () => void; onMove?: (by: number) => void; onGrab?: (e: PointerEvent) => void;
 }) {
   const t = entry.track, title = t.title || 'Без названия', tint = current ? 'red' : 'film', bone = useUrl(keyOf(['vert'], tint, 'light'), () => develop(['vert'], tint, 'light'));
+  const menu = useTrackMenu(t);
   const keys = (e: KeyboardEvent) => { if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && onMove) { e.preventDefault(); onMove(e.key === 'ArrowUp' ? -1 : 1); } };
   return (
-    <div className="sq-vertebra group relative flex h-[52px] items-center gap-[11px] pr-3" data-current={current || undefined} data-dragging={dragging || undefined}>
+    <div {...menu} className="sq-vertebra group relative flex h-[52px] items-center gap-[11px] pr-3" data-current={current || undefined} data-dragging={dragging || undefined}>
       <span aria-hidden title={onGrab ? 'Перетащить' : undefined} onPointerDown={onGrab ? (e) => { e.preventDefault(); onGrab(e); } : undefined} className={`grid h-full w-[74px] shrink-0 touch-none place-items-center ${onGrab ? 'cursor-grab active:cursor-grabbing' : ''}`}>
         {bone && <img alt="" draggable={false} src={bone} width={74} height={39.67} className="block max-w-none" />}
       </span>
-      <button type="button" disabled={current} onClick={onPlay} onKeyDown={keys} title={current ? undefined : 'Играть сейчас (Alt+↑/↓: переставить)'} aria-label={current ? `Сейчас играет: ${title}, ${t.artist}` : `Играть сейчас: ${title}, ${t.artist}`}
-        className="flex h-full min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-default">
+      <button type="button" aria-disabled={current} onClick={onPlay} onKeyDown={keys} title={current ? undefined : 'Играть сейчас (Alt+↑/↓: переставить)'} aria-label={current ? `Сейчас играет: ${title}, ${t.artist}` : `Играть сейчас: ${title}, ${t.artist}`}
+        className="flex h-full min-w-0 flex-1 items-center gap-3 text-left aria-disabled:cursor-default">
         <span className="min-w-0 flex-1">
           {current ? <HandText text={title} size={29} width={300} color={hex(RIBS.litTitle)} style={{ lineHeight: 1.08 }} /> : <span className="block truncate text-[17px] leading-[21px] font-semibold">{title}</span>}
           <span className="block truncate text-[15px] leading-[18px]" style={{ color: SOFT }}>{t.artist}</span>

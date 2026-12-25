@@ -1,7 +1,7 @@
 // Cards and rows of "На рёбрах" (Mac: Pages/Ribs/RibsCards.swift). The other looks draw theirs in ui/common.tsx.
 import { useState, type ReactNode } from 'react';
 import { artworkSized, compact, type Artist, type Track } from '../lib/models';
-import { useTrackMenu } from '../ui/QueuePanel';
+import { useTrackMenu } from '../ui/TrackMenu';
 import { hash } from './disc';
 import { form, tracks as tracksWord } from './plural';
 import { AlbumFilms, Caption, ChestFilm, DrawnRing, FilmDisc, PaperEnvelope, PlayMark, chestHeight, envelopeHeight } from './things';

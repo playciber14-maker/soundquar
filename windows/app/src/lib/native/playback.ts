@@ -2,6 +2,7 @@
 // It drives the Rust engine (one stream at a time) and reports a `SiteState`, so the player bar, the media panel, Discord
 // and the live background work unchanged. A port of the Mac NativePlayback/NativePlayer (stages M3, M5, N5).
 import { ApiError, type ApiClient } from '../api';
+import type { FlowSignal } from '../flow';
 import type { Track } from '../models';
 import type { SiteState } from '../player';
 import type { EngineEvent, EnginePort } from './engine';
@@ -20,6 +21,9 @@ export const AHEAD_TTL_MS = 300_000;          // how long the address of the nex
 /** The next track is started this many seconds before the fade is due, because it takes a moment to make its first sound (2-3.5 s on a real PC). */
 export const CROSSFADE_LEAD_S = 4;
 const CROSSFADE_LAST_S = 1;                   // closer to the end than this, the track just ends
+/** The current track is over and the next one is still not heard for this long: the next one is shown while it loads. */
+export const COMING_GRACE_S = 1;
+const COMING_CHECK_MS = 250;
 /** Tracks skipped in a row (could not be played) before the player stops and says so, instead of running through a whole list. */
 export const MAX_SKIPS = 5;
 
@@ -73,6 +77,20 @@ export function isHopeless(e: unknown): boolean {
   return true;                                  // the engine refused (no sound device, bad address)
 }
 
+/** The next track of a crossfade while it is loading: the current one is still heard and shown, and every button is about it. */
+interface Coming {
+  track: Track;
+  stream: Stream;
+  at: number;                                   // when its address was got
+  seconds: number;
+  liked: boolean | null;                        // asked for in advance, so that the heart is right from the start
+  loading: boolean;                             // the engine has begun with it: its events are not the current track's any more
+  leaving: boolean;                             // it is being called off, the engine has not answered yet
+  then: (() => void) | null;                    // what to do with the current track once it is called off
+  word: EngineEvent | null;                     // the last event that came meanwhile
+  timing: NativePlayback['timing'];
+}
+
 export class NativePlayback {
   private queue: PlayQueue<Track>;
   private active = false;
@@ -80,6 +98,7 @@ export class NativePlayback {
   private track: Track | null = null;
   private status: EngineEvent['status'] = 'idle';
   private position = 0;
+  private positionAt = 0;                       // when `position` was set
   private duration = 0;
   private wantPlaying = false;
   private fresh = false;                        // the engine has reported the stream we loaded (not an old one)
@@ -100,6 +119,11 @@ export class NativePlayback {
   private moreLoading = false;
   private liked = false;
   private likeBusy: number | null = null;
+  private coming: Coming | null = null;
+  private comingTimer: ReturnType<typeof setInterval> | undefined;
+  private noFade = false;                       // a crossfade out of this track has failed: it just ends
+  private settling = false;                     // a next track was called off: its last events may still arrive
+  private mixing = 0;                           // seconds of the transition whose picture still moves, 0: none
   private startTimer: ReturnType<typeof setTimeout> | undefined;
   private stallTimer: ReturnType<typeof setTimeout> | undefined;
   private volume = 0.6;
@@ -114,7 +138,7 @@ export class NativePlayback {
     this.off = d.engine.onEvent((e) => this.onEngine(e));
   }
 
-  dispose() { this.off(); this.clearTimers(); }
+  dispose() { this.off(); this.dropComing(); this.clearTimers(); }
   get isActive() { return this.active; }
 
   // ---- from the app -----------------------------------------------------------------------------
@@ -137,13 +161,14 @@ export class NativePlayback {
     if (this.queue.repeatMode === m) return;
     this.queue.setRepeat(m);
     this.ahead = null;                          // the next track may be another one now
-    if (this.active) { this.prepareNext(); this.queueChanged(); }
+    if (this.active) { this.checkComing(); this.prepareNext(); this.queueChanged(); }
   }
   get repeatMode(): RepeatMode { return this.queue.repeatMode; }
 
   /** "Play next" / "Add to queue". False when nothing plays (the caller starts the track instead). */
   enqueue(t: Track, next: boolean): boolean {
     if (!this.active || !this.queue.insert(t, next)) return false;
+    this.checkComing();
     this.queueChanged();
     return true;
   }
@@ -159,12 +184,13 @@ export class NativePlayback {
     this.begin(t, 0, true);
   }
 
-  removeQueued(key: number) { if (this.active && this.queue.remove(key)) this.queueChanged(); }
-  moveQueued(from: number, to: number) { if (this.active && this.queue.move(from, to)) this.queueChanged(); }
+  removeQueued(key: number) { if (this.active && this.queue.remove(key)) { this.checkComing(); this.queueChanged(); } }
+  moveQueued(from: number, to: number) { if (this.active && this.queue.move(from, to)) { this.checkComing(); this.queueChanged(); } }
   /** "Clear next": after the current track nothing of this list plays (repeat of the list plays what has played). */
   clearUpcoming() {
     if (!this.active) return;
     this.queue.clearUpcoming();
+    this.checkComing();
     this.queueChanged();
   }
 
@@ -198,7 +224,7 @@ export class NativePlayback {
   setShuffle(on: boolean) {
     this.queue.setShuffle(on);
     this.ahead = null;                          // the next track may be another one now
-    if (this.active) { this.prepareNext(); this.publish(); }
+    if (this.active) { this.checkComing(); this.prepareNext(); this.publish(); }
   }
 
   seekFraction(f: number) {
@@ -206,9 +232,7 @@ export class NativePlayback {
     this.cancelMore();
     const secs = Math.min(1, Math.max(0, f)) * this.duration;
     if (this.status === 'ended') { this.begin(this.track, secs, true); return; }
-    this.position = secs;
-    void this.d.engine.seek(secs).catch(() => undefined);
-    this.publish();
+    this.moveTo(secs);
   }
 
   /** Stops the sound and forgets the session. */
@@ -229,15 +253,19 @@ export class NativePlayback {
     }
     this.pausedAt = null;
     this.wantPlaying = true;
+    this.positionAt = this.now();
     void this.d.engine.play().catch(() => undefined);
     this.publish();
   }
 
   private pause() {
+    this.place(this.here());
     this.wantPlaying = false;
     this.pausedAt = this.now();
     this.timing = null;                       // a pause in the middle of a start is not loading time
+    if (this.coming) this.coming.timing = null;
     if (this.startTimer) { clearTimeout(this.startTimer); this.startTimer = undefined; }
+    if (this.mixing) this.flow({ kind: 'hold' });
     void this.d.engine.pause().catch(() => undefined);
     this.publish();
   }
@@ -252,7 +280,7 @@ export class NativePlayback {
   private previous() {
     if (!this.track) return;
     this.cancelMore();
-    const back = this.queue.previous(this.position);
+    const back = this.queue.previous(this.here());
     if (back.kind === 'track') { this.recoveries = 0; this.begin(back.track, 0, true); }
     else if (back.kind === 'restart') this.seekToStart();
   }
@@ -260,14 +288,40 @@ export class NativePlayback {
   private seekToStart() {
     if (!this.track) return;
     if (this.status === 'ended') { this.begin(this.track, 0, true); return; }
-    this.position = 0;
-    void this.d.engine.seek(0).catch(() => undefined);
+    this.moveTo(0);
+  }
+
+  /** To another place of the current track. A next track that is still loading is called off: this one plays on from there. */
+  private moveTo(secs: number) {
+    this.place(secs);
+    this.cutMixing();
+    const go = () => { void this.d.engine.seek(secs).catch(() => undefined); };
+    if (this.coming) this.stay(go); else go();
     this.publish();
   }
 
+  // ---- where the current track is -------------------------------------------------------------------
+  private place(seconds: number) { this.position = seconds; this.positionAt = this.now(); }
+  /** The engine reports the position of the track it was told last. While that one is still loading, the current one goes on by the clock. */
+  private here(): number {
+    if (!this.coming || !this.wantPlaying) return this.position;
+    const p = this.position + Math.max(0, this.now() - this.positionAt) / 1000;
+    return this.duration > 0 ? Math.min(this.duration, p) : p;
+  }
+  /** Seconds since the current track must have ended. */
+  private overdue(): number { return this.position + Math.max(0, this.now() - this.positionAt) / 1000 - this.duration; }
+
+  // ---- the change of track for the screen (lib/flow.ts) ------------------------------------------------
+  private flow(m: FlowSignal) { this.d.emit({ flow: m }); }
+  private cutMixing() { if (this.mixing) { this.mixing = 0; this.flow({ kind: 'ended' }); } }
+
   // ---- one try to play a track ----------------------------------------------------------------------
-  private begin(track: Track, startAt: number, autoplay: boolean, fade?: { stream: Stream; seconds: number }, keepReport = false) {
+  private begin(track: Track, startAt: number, autoplay: boolean, keepReport = false) {
     const g = ++this.gen;
+    const left = this.dropComing();
+    if (left?.track.id === track.id) this.ahead = { id: track.id, at: left.at, stream: left.stream };      // it was on its way already
+    this.noFade = this.settling = false;
+    if (this.track && this.track.id !== track.id) { this.mixing = 0; this.flow({ kind: 'began', seconds: 0, tail: 0 }); } else this.cutMixing();
     if (this.track?.id !== track.id) this.heardId = null;
     this.cancelMore();
     const same = this.track?.id === track.id;
@@ -277,37 +331,33 @@ export class NativePlayback {
     this.wantPlaying = autoplay;
     this.pausedAt = autoplay ? null : this.now();
     this.status = 'loading';
-    this.position = startAt;
+    this.place(startAt);
     this.recoveryBase = startAt;
     this.duration = track.durationMs / 1000;
     this.usedAhead = false;
     this.fresh = false;                       // events of the stream that is still playing do not count any more
     this.clearTimers();
-    this.timing = autoplay ? { from: this.now(), address: 0, attempt: 1, fade: !!fade } : null;
-    if (!fade) void this.d.engine.stop().catch(() => undefined);     // a crossfade keeps the old sound going: the engine fades it itself
+    this.timing = autoplay ? { from: this.now(), address: 0, attempt: 1, fade: false } : null;
+    void this.d.engine.stop().catch(() => undefined);
     this.publish();
     this.refreshLiked(track);
     if (autoplay) this.startTimer = setTimeout(() => { if (g === this.gen) this.failed(false, 'start_timeout'); }, START_TIMEOUT_MS);
-    void this.open(track, startAt, autoplay, g, fade);
+    void this.open(track, startAt, autoplay, g);
   }
 
-  private async open(track: Track, startAt: number, autoplay: boolean, g: number, fade?: { stream: Stream; seconds: number }) {
+  private async open(track: Track, startAt: number, autoplay: boolean, g: number) {
     for (let attempt = 0; attempt < LADDER_MS.length; attempt++) {
       if (LADDER_MS[attempt] > 0) await this.sleep(LADDER_MS[attempt]);
       if (g !== this.gen) return;
       try {
-        const early = attempt === 0 ? (fade?.stream ?? this.takeAhead(track.id)) : null;
+        const early = attempt === 0 ? this.takeAhead(track.id) : null;
         const stream = early ?? await resolveStreamInfo(this.d.api, track.id);
         if (g !== this.gen) return;
         const url = stream.url;
         this.usedAhead = early !== null;
-        if (stream.preview && this.previewNoticed !== track.id) { this.previewNoticed = track.id; this.d.emit({ notice: NOTICE_PREVIEW }); }
+        this.tellPreview(track, stream);
         if (this.timing) { this.timing.address = this.now() - this.timing.from; this.timing.attempt = attempt + 1; }
         await this.d.engine.volume(this.volume);
-        if (fade && attempt === 0) {
-          try { await this.d.engine.crossfade(url, fade.seconds); return; }
-          catch { if (g !== this.gen) return; }        // no second sound output or the like: a plain start (the old sound stops)
-        }
         await this.d.engine.load(url, startAt, autoplay);
         return;
       } catch (e) {
@@ -316,6 +366,12 @@ export class NativePlayback {
         this.log('engine_retry', errorCode(e), attempt + 1);
       }
     }
+  }
+
+  private tellPreview(t: Track, s: Stream) {
+    if (!s.preview || this.previewNoticed === t.id) return;
+    this.previewNoticed = t.id;
+    this.d.emit({ notice: NOTICE_PREVIEW });
   }
 
   /**
@@ -344,6 +400,8 @@ export class NativePlayback {
   /** Stops on the current track with a message (the session stays: "Play" tries the track again). */
   private halt(notice: string) {
     this.gen++;
+    this.dropComing();
+    this.cutMixing();
     this.cancelMore();
     this.clearTimers();
     this.timing = null;
@@ -359,6 +417,8 @@ export class NativePlayback {
 
   private deactivate() {
     this.gen++;
+    this.dropComing();
+    this.cutMixing();
     this.cancelMore();
     this.active = false;
     this.ahead = null;
@@ -377,14 +437,14 @@ export class NativePlayback {
     const at = `${reason} position=${Math.round(this.position)}s`;
     if (this.usedAhead) {                       // the address got in advance may be dead: a new one, not counted against the track
       this.log('engine_retry', `ahead ${at}`, 1);
-      this.begin(this.track, this.position, this.wantPlaying, undefined, true);
+      this.begin(this.track, this.position, this.wantPlaying, true);
       return;
     }
     const expired = permanent && this.heardId === this.track.id && /http_40[34]/.test(reason);
     if ((permanent && !expired) || this.recoveries >= MAX_RECOVERIES) { this.skip(at, this.recoveries + 1); return; }
     this.recoveries++;
     this.log('engine_retry', at, this.recoveries);
-    this.begin(this.track, this.position, this.wantPlaying, undefined, true);    // the same listening: not reported again
+    this.begin(this.track, this.position, this.wantPlaying, true);    // the same listening: not reported again
   }
 
   private clearTimers() {
@@ -396,12 +456,21 @@ export class NativePlayback {
   // ---- from the engine --------------------------------------------------------------------------------
   private onEngine(e: EngineEvent) {
     if (!this.active || !this.track) return;
+    if (this.coming && !this.ofCurrent(this.coming, e)) return;
     if (!this.fresh) {                          // wait for the first word of the stream we asked for
       if (e.status !== 'loading') return;
       this.fresh = true;
     }
+    if (this.settling) {                        // the current track is far from its start: a word from 0 is the called off one's
+      if (e.position <= 0 && e.status !== 'playing') return;
+      this.settling = false;
+    }
     this.status = e.status;
-    this.position = e.position;
+    this.place(e.position);
+    if (this.mixing) {
+      this.flow({ kind: 'at', elapsed: e.position, running: e.status === 'playing' && this.wantPlaying });
+      if (e.position >= this.mixing) this.mixing = 0;
+    }
     if (e.duration > 0) this.duration = e.duration;
     if (e.status === 'buffering') {
       const g = this.gen;
@@ -431,9 +500,10 @@ export class NativePlayback {
   private prepareNext() {
     const n = this.queue.peekAdvance();
     // repeat of one track starts it again in place: no new address
-    if (!n || n.id === this.track?.id || (this.ahead?.id === n.id && this.now() - this.ahead.at < AHEAD_TTL_MS)) return;
+    if (!n || n.id === this.track?.id || this.coming?.track.id === n.id || (this.ahead?.id === n.id && this.now() - this.ahead.at < AHEAD_TTL_MS)) return;
     const entry: NonNullable<NativePlayback['ahead']> = { id: n.id, at: this.now(), stream: null };
     this.ahead = entry;
+    this.d.emit({ coming: { artwork: n.artworkUrl ?? '', url: n.permalinkUrl ?? '' } });       // its pictures are got ready too
     void resolveStreamInfo(this.d.api, n.id, false).then((s) => { entry.stream = s; }, () => undefined);
   }
 
@@ -450,19 +520,136 @@ export class NativePlayback {
   /** Near the end of a track, with the next one's address known: starts the next one under it (the engine does the fade). */
   private maybeCrossfade() {
     const seconds = this.d.crossfade?.() ?? 0;
-    if (!(seconds >= 0.5) || !this.wantPlaying || !this.track || this.duration < seconds * 2 + CROSSFADE_LEAD_S) return;
+    if (!(seconds >= 0.5) || !this.wantPlaying || !this.track || this.coming || this.noFade || this.duration < seconds * 2 + CROSSFADE_LEAD_S) return;
     const left = this.duration - this.position;
     if (left > seconds + CROSSFADE_LEAD_S || left < CROSSFADE_LAST_S) return;
     if (this.d.stopAtEnd?.()) return;          // the sleep timer stops at the end of this track: nothing is faded in
     const n = this.queue.peekAdvance(), a = this.ahead;
     if (!n || n.id === this.track.id) return;  // repeat of one track: no crossfade into itself, it starts again at the end
     if (!a || a.id !== n.id || !a.stream || this.now() - a.at >= AHEAD_TTL_MS) return;       // without the address ready, the track just ends
-    const adv = this.queue.advance();
-    if (adv.kind !== 'track' || adv.track.id !== n.id) return;
-    const next = adv.track;
     this.ahead = null;
+    void this.bring({
+      track: n, stream: a.stream, at: a.at, seconds, liked: null, loading: false, leaving: false, then: null, word: null,
+      timing: { from: this.now(), address: 0, attempt: 1, fade: true },
+    });
+  }
+
+  // ---- the next track of a crossfade, until it is heard (0.14.0) ---------------------------------------------
+  // It takes 2-4 s to make its first sound. Until then the current track is the one that is heard, so it stays on the screen, with
+  // its heart, pause and seek; the queue has not moved either. With the first sound the next one takes its place (`arrive`).
+
+  private async bring(c: Coming) {
+    this.coming = c;
+    if (this.stallTimer) { clearTimeout(this.stallTimer); this.stallTimer = undefined; }
+    this.comingTimer = setInterval(() => this.watchComing(), COMING_CHECK_MS);
+    void this.d.account?.likes.isLiked(c.track.id).then((v) => { c.liked = v; }, () => undefined);
+    try {
+      await this.d.engine.volume(this.volume);
+      if (this.coming !== c) return;
+      await this.d.engine.crossfade(c.stream.url, c.seconds);
+    } catch (e) {                               // no second sound output or the like: the current track is untouched and just ends
+      if (this.coming !== c) return;
+      this.log('engine_retry', `fade ${errorCode(e)}`, 1);
+      this.dropComing();
+      this.ahead = { id: c.track.id, at: c.at, stream: c.stream };
+      this.noFade = true;
+    }
+  }
+
+  /** Forgets it on this side only (the engine is told something else anyway). */
+  private dropComing(): Coming | null {
+    const c = this.coming;
+    if (this.comingTimer) { clearInterval(this.comingTimer); this.comingTimer = undefined; }
+    if (c) { this.place(this.here()); this.coming = null; }
+    return c;
+  }
+
+  /** Whether an event is about the current track; the next one's are dealt with here. */
+  private ofCurrent(c: Coming, e: EngineEvent): boolean {
+    if (!c.loading) {
+      if (e.status !== 'loading') return true;   // still on its way from before the crossfade
+      c.loading = true;
+    }
+    if (c.leaving) { if (e.position > 0 || e.status === 'playing') c.word = e; return false; }
+    if (e.status === 'playing') this.arrive(c, e);
+    else if (e.status === 'failed') {            // the current track plays on to its end, the next one is then started the plain way
+      this.log('engine_retry', `fade engine_failed ${e.error?.message ?? ''}`.trim(), 1);
+      this.noFade = true;
+      this.stay();
+    }
+    return false;
+  }
+
+  /** The next one is not wanted after all: the current track plays on (and does `then`). */
+  private stay(then?: () => void) {
+    const c = this.coming;
+    if (!c) { then?.(); return; }
+    if (then) c.then = then;
+    if (c.leaving) return;
+    c.leaving = true;
+    void this.d.engine.stay().then((ok) => ok, () => false).then((ok) => {
+      if (this.coming !== c) return;            // something else was started meanwhile
+      if (ok) {
+        this.dropComing();
+        this.settling = true;
+        if (!this.noFade && this.queue.peekAdvance()?.id === c.track.id) this.ahead = { id: c.track.id, at: c.at, stream: c.stream };
+        c.then?.();
+        if (c.word && c.word.position > 0) this.onEngine(c.word); else this.publish();
+        return;
+      }
+      c.leaving = false;                        // too late: it is heard
+      if (c.word?.status === 'playing') this.arrive(c, c.word);
+      else if (this.noFade) { this.take(c, 0); this.failed(false, 'fade'); }       // it broke right after its first sound
+    });
+  }
+
+  /** The queue has changed: is it still the next one? */
+  private checkComing() {
+    if (this.coming && this.queue.peekAdvance()?.id !== this.coming.track.id) this.stay();
+  }
+
+  private watchComing() {
+    const c = this.coming;
+    if (!c || c.leaving || !this.wantPlaying) return;
+    if (this.d.stopAtEnd?.()) { this.stay(); return; }           // the sleep timer now ends with this track
+    if (this.overdue() < COMING_GRACE_S) return;
+    // the current track is over and the next one is still not heard: it is shown as any track that is loading
+    this.take(c, 0);
+    this.status = 'loading';
+    this.fresh = c.loading;
+    const g = this.gen;
+    this.startTimer = setTimeout(() => { if (g === this.gen) this.failed(false, 'start_timeout'); }, START_TIMEOUT_MS);
+    this.publish();
+  }
+
+  /** The first sound of the next track: from now on it is the current one. */
+  private arrive(c: Coming, e: EngineEvent) {
+    this.take(c, c.seconds);
+    this.fresh = true;
+    this.onEngine(e);
+  }
+
+  private take(c: Coming, mixing: number) {
+    const tail = Math.min(c.seconds, Math.max(0, this.duration - this.here()));
+    this.dropComing();
+    this.gen++;
+    this.clearTimers();
+    this.queue.advance();
+    this.mixing = mixing;
+    this.flow({ kind: 'began', seconds: mixing, tail: mixing ? tail : 0 });
+    this.track = c.track;
+    this.reported = null;
+    this.heardId = null;
     this.recoveries = 0;
-    this.begin(next, 0, true, { stream: a.stream, seconds });
+    this.recoveryBase = 0;
+    this.place(0);
+    this.duration = c.track.durationMs / 1000;
+    this.usedAhead = true;
+    this.noFade = this.settling = false;
+    this.timing = c.timing;
+    this.liked = c.liked ?? false;
+    if (c.liked === null) this.refreshLiked(c.track);
+    this.tellPreview(c.track, c.stream);
   }
 
   private takeAhead(id: number): Stream | null {
@@ -478,7 +665,7 @@ export class NativePlayback {
     if (a.kind === 'again' && !hold) { this.again(); return; }
     if (a.kind === 'track') { this.recoveries = 0; this.begin(a.track, 0, !hold); this.queueChanged(); return; }
     this.wantPlaying = false;
-    this.position = this.duration;
+    this.place(this.duration);
     this.publish();
     if (!hold && this.queue.repeatMode === 'off' && this.track) this.continueAfterEnd(this.track);
   }
@@ -491,7 +678,9 @@ export class NativePlayback {
     this.timing = null;
     this.recoveries = 0;
     this.recoveryBase = 0;
-    this.position = 0;
+    this.place(0);
+    this.noFade = false;
+    this.cutMixing();
     this.wantPlaying = true;
     this.pausedAt = null;
     this.status = 'buffering';
@@ -561,7 +750,7 @@ export class NativePlayback {
     const playing = this.wantPlaying && this.status !== 'ended' && this.status !== 'failed' && this.status !== 'idle';
     const s: SiteState = {
       title: t.title || 'Без названия', artist: t.artist, artwork: t.artworkUrl ?? '', url: t.permalinkUrl ?? '',
-      duration: this.duration, position: Math.min(this.position, this.duration || this.position), playing,
+      duration: this.duration, position: Math.min(this.here(), this.duration || this.here()), playing,
       liked: this.liked, canLike: !!this.d.account?.likes, shuffle: this.queue.shuffle, canShuffle: true,
     };
     this.d.emit(s);

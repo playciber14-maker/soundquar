@@ -8,6 +8,7 @@ struct SettingsPage: View {
     let nav: NavigationModel
     @ObservedObject var mini: MiniPlayer
     @ObservedObject var updates: UpdateController
+    @ObservedObject var access: SiteAccess
     // not private: the page of "На рёбрах" is an extension in its own file
     @EnvironmentObject var motion: MotionGate
     @AppStorage(Season.key) var outfit = Season.Mode.season.rawValue
@@ -40,6 +41,7 @@ struct SettingsPage: View {
             VStack(alignment: .leading, spacing: 22) {
                 header
                 appearanceCard
+                accessCard
                 cssCard
                 miniCard
                 discordCard
@@ -227,6 +229,22 @@ struct SettingsPage: View {
                         NSWorkspace.shared.open(ThemeManager.customCSSURL)
                     }
                 }
+            }
+        }
+    }
+
+    // MARK: Access to SoundCloud
+
+    /// The choice; it works at once.
+    var accessMode: Binding<SiteAccess.Mode> { Binding(get: { access.report.mode }, set: { access.setMode($0) }) }
+
+    private var accessCard: some View {
+        SettingsCard(title: "ДОСТУП К SOUNDCLOUD", symbol: "network", accent: accent) {
+            VStack(alignment: .leading, spacing: 14) {
+                PresetTabs(tabs: SiteAccess.Mode.allCases.map { ($0, $0.title, nil) }, selection: accessMode, accent: accent)
+                    .accessibilityElement(children: .contain).accessibilityLabel("Доступ к SoundCloud")
+                Text(access.report.text).font(.sq(14)).foregroundStyle(Palette.textPrimary).fixedSize(horizontal: false, vertical: true)
+                Text(SiteAccess.Report.about).font(.sq(12.5)).foregroundStyle(Palette.textMuted).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

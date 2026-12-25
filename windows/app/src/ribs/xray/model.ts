@@ -63,6 +63,10 @@ export function filmPlaces(s: Scene[]): number[] {
   return free.map((v, i) => v - (over * i) / Math.max(1, s.length - 1));
 }
 
+/** Another track comes (0.14.0): a beam runs along the spine. Behind it stands the new song, before it the end of the old one. */
+export interface Sweep { bars: number[]; t: number; duration: number; began: number; heights: number[]; edge: number; passed: number }
+export const sweepFraction = (s: Sweep) => (s.duration > 0 ? clamp((s.t + s.passed) / s.duration) : 0);
+
 export class XRayModel {
   private _motion: XRayMotion = 'full';
   private _newYear = true;
@@ -82,6 +86,7 @@ export class XRayModel {
   films: Film[] = [];
   readonly scenes: Record<Scene, SceneState>;
   hoverVertebra = -1;
+  sweep: Sweep | null = null;
   private _fixed: number | null = null;
   private phase = 0; private lampAt = 0.35; private chasing = false; private idle = 5.5; private turnAt = 0; private filmsAt = 0;
 
@@ -105,8 +110,24 @@ export class XRayModel {
     if (!this.hasSpine) return;
     this.spine.resize(this._fixed ?? vertebrae(this.duration));
     this.target = heights(this.bars, this.spine.n);
+    if (this.sweep) this.sweep.heights = heights(this.sweep.bars, this.spine.n);
     this.light(this.fraction, false);
   }
+  /** The old song is kept as it is now; to be called before the new one is told. */
+  beginSweep() {
+    this.sweep = this._motion === 'still' || !(this.duration > 0) ? null
+      : { bars: this.bars, t: this.t, duration: this.duration, began: this.now, heights: [...this.target], edge: 0, passed: 0 };
+  }
+  /** The beam is at `edge` (0...1), `passed` seconds after it began; at the end only the new song is left. */
+  sweepTo(edge: number, passed: number) {
+    const s = this.sweep, n = this.spine.n;
+    if (!s) return;
+    for (let j = 0; j < n; j++) { const x = (j + 0.5) / n; if (x > s.edge && x <= edge) this.spine.flash[j] = 1; }
+    if (edge >= 1) this.sweep = null; else { s.edge = edge; s.passed = passed; }
+    this.light(this.fraction, false);
+  }
+  /** The song this vertebra belongs to is still the old one. */
+  private before(j: number): Sweep | null { const s = this.sweep; return s && (j + 0.5) / Math.max(1, this.spine.n) > s.edge ? s : null; }
   get fraction() { return this.duration > 0 ? clamp(this.t / this.duration) : 0; }
   setBars(raw: number[]) {
     const b = stretch(raw);
@@ -134,9 +155,10 @@ export class XRayModel {
   /** Which vertebrae are on; after a jump they switch one by one, starting from where the song was. */
   private light(from: number, domino: boolean) {
     const s = this.spine, n = s.n, k = this.fraction * n;
-    for (let j = 0; j < n; j++) if (s.want[j] !== j < k) {
+    const old = this.sweep ? sweepFraction(this.sweep) * n : 0;
+    for (let j = 0; j < n; j++) if (s.want[j] !== j < (this.before(j) ? old : k)) {
       s.want[j] = !s.want[j];
-      s.at[j] = this.now + (domino && this._motion !== 'still' ? Math.min(0.014, 0.3 / n) * Math.abs(j - from * n) : 0);
+      s.at[j] = this.now + (domino && this._motion !== 'still' && !this.sweep ? Math.min(0.014, 0.3 / n) * Math.abs(j - from * n) : 0);
     }
   }
   private loudness() {
@@ -250,7 +272,7 @@ export class XRayModel {
     const kUp = still ? 1 : ease(0.075, dt), kOn = ease(0.045, dt), kOff = ease(0.14, dt), kHov = ease(0.05, dt), fade = Math.exp(-dt / 0.34);
     let moving = false;
     for (let j = 0; j < n; j++) {
-      if (this.now > this.ampAt + (j * 0.24) / n) s.amp[j] += (this.target[j] - s.amp[j]) * kUp;
+      if (this.now > this.ampAt + (j * 0.24) / n) s.amp[j] += ((this.before(j)?.heights[j] ?? this.target[j]) - s.amp[j]) * kUp;
       if (this.now >= s.at[j]) s.on[j] = s.want[j];
       const on = s.on[j];
       if (on && s.lit[j] < 0.02 && !still && this.now > 1) s.flash[j] = 1;
@@ -314,7 +336,7 @@ export class XRayModel {
 
   /** Something moves quickly: a film, a gesture, a struck spine, lamps coming on. Breath, twinkling and the mark do not need 60 frames. */
   get quick(): boolean {
-    if (this.now < 1.5 || this.now < this.ampAt + 0.8 || this.now < this.lampAt + 1.3) return true;
+    if (this.sweep || this.now < 1.5 || this.now < this.ampAt + 0.8 || this.now < this.lampAt + 1.3) return true;
     if (this.hoverVertebra >= 0 || (this.hasRecord && this.spine.flash.some((v) => v > 0.25)) || this.spine.vy.some((v) => Math.abs(v) > 1.5)) return true;
     if (SCENES.some((k) => this.scenes[k].g >= 0 || Math.abs(this.scenes[k].pv) > 0.05)) return true;
     return this.films.some((f) => f.gone || f.wait > 0 || f.hover || Math.abs(f.x - f.tx) > 0.3 || Math.abs(f.y - f.ty) > 0.3 || Math.abs(f.v) > 0.03);

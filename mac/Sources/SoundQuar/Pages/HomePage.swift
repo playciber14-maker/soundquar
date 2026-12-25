@@ -150,7 +150,9 @@ struct HomePage: View {
     private func refreshFlowTrack() {
         let current = player.state.trackURL
         if let current, player.state.hasTrack {
-            if let known = (model.mixTracks + library.fresh + library.liked + library.recent).first(where: { samePath($0.permalinkURL, current) }) {
+            // the player knows its track already, so the big card changes along with it
+            let own = player.queue.current.map(\.track).flatMap { $0.waveformURL != nil && samePath($0.permalinkURL, current) ? $0 : nil }
+            if let known = own ?? (model.mixTracks + library.fresh + library.liked + library.recent).first(where: { samePath($0.permalinkURL, current) }) {
                 setFlow(known)
             } else {
                 Task {
@@ -178,7 +180,7 @@ struct HomePage: View {
         let live = flowIsPlaying
         let staticDuration = (t?.durationMs ?? 0) / 1000
         return HStack(alignment: .top, spacing: 30) {
-            HeroCover(url: Artwork.sized(t?.artworkURL ?? t?.artistAvatarURL, "t500x500"), accent: accent)
+            HeroCover(url: Artwork.sized(t?.artworkURL ?? t?.artistAvatarURL, "t500x500"), accent: accent, flow: player.flow)
                 .frame(width: 250, height: 250)
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
@@ -195,11 +197,15 @@ struct HomePage: View {
                     }
                 }
                 if let t {
-                    Text(t.title).font(.sqDisplay(30, .bold)).foregroundStyle(Palette.textPrimary).lineLimit(2)
-                    Text(SQDesign.look == .gothic ? t.artist.uppercased() : t.artist)
-                        .font(SQDesign.look == .gothic ? .custom("Menlo", size: 14) : .sq(17))
-                        .foregroundStyle(Palette.textSecondary).lineLimit(1)
-                    ClockWaveform(clock: player.clock, live: live, bars: wave, accent: accent) { player.seek(to: $0) }
+                    FlowSwap(player.flow, key: "\(t.id)") {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text(t.title).font(.sqDisplay(30, .bold)).foregroundStyle(Palette.textPrimary).lineLimit(2)
+                            Text(SQDesign.look == .gothic ? t.artist.uppercased() : t.artist)
+                                .font(SQDesign.look == .gothic ? .custom("Menlo", size: 14) : .sq(17))
+                                .foregroundStyle(Palette.textSecondary).lineLimit(1)
+                        }
+                    }
+                    ClockWaveform(clock: player.clock, flow: player.flow, live: live, bars: wave, accent: accent) { player.seek(to: $0) }
                     .frame(height: 70)
                     .padding(.top, 6)
                 } else {
@@ -387,11 +393,12 @@ struct FavoriteRow: View {
 struct HeroCover: View {
     let url: URL?
     let accent: Color
+    var flow: TrackFlow?
 
     var body: some View {
         switch SQDesign.look {
         case .gothic:
-            ArtworkView(url: url, radius: 1)
+            ArtworkView(url: url, radius: 1, flow: flow)
                 .overlay(Rectangle().stroke(Color.white, lineWidth: 1))
                 .padding(6)
                 .overlay(Rectangle().stroke(Color(white: 0.35), lineWidth: 1))
@@ -401,29 +408,29 @@ struct HeroCover: View {
                 }
                 .pulseGlow(.white, radius: 18)
         case .cute:
-            ArtworkView(url: url, radius: 0)
+            ArtworkView(url: url, radius: 0, flow: flow)
                 .clipShape(PixelRect(step: 6))
                 .overlay(PixelRect(step: 6).stroke(Palette.ornament, lineWidth: 3))
                 .overlay(alignment: .topTrailing) { PixelSprite(sprite: .bow, pixel: 5).offset(x: 14, y: -14) }
                 .overlay(alignment: .bottomLeading) { PixelSprite(sprite: .bandage, pixel: 4).offset(x: -10, y: 10) }
                 .pulseGlow(accent, radius: 20)
         case .y2k:
-            ArtworkView(url: url, radius: 24)
+            ArtworkView(url: url, radius: 24, flow: flow)
                 .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Palette.ornament, lineWidth: 3))
                 .overlay(alignment: .topTrailing) { Sparkle().fill(Color.white).frame(width: 30, height: 36).shadow(color: Palette.ornament, radius: 2).offset(x: 12, y: -14) }
                 .overlay(alignment: .bottomLeading) { Sparkle().fill(Palette.accent2).frame(width: 20, height: 24).offset(x: -8, y: 10) }
                 .pulseGlow(Color(hex: 0x8ec5ff), radius: 24)
         case .glitch:
-            ArtworkView(url: url, radius: 3)
+            ArtworkView(url: url, radius: 3, flow: flow)
                 .overlay(Rectangle().stroke(Palette.defaultAccent, lineWidth: 1.5))
                 .overlay(alignment: .topLeading) { BiohazardMark(color: Palette.defaultAccent).frame(width: 30, height: 30).offset(x: -12, y: -12) }
                 .pulseGlow(Palette.accent2, radius: 24)
         case .ribs:
-            ArtworkView(url: url, radius: 5)
+            ArtworkView(url: url, radius: 5, flow: flow)
                 .overlay(alignment: .top) { FilmClip().offset(y: -9) }
                 .shadow(color: Palette.ornament.opacity(0.2), radius: 12, y: 6)
         case .classic:
-            ArtworkView(url: url, radius: 24)
+            ArtworkView(url: url, radius: 24, flow: flow)
                 .pulseGlow(accent, radius: 22)
         }
     }

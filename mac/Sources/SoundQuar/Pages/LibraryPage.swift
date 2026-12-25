@@ -195,15 +195,18 @@ struct LibraryPage: View {
             }
         case .playlists:
             VStack(alignment: .leading, spacing: 28) {
-                if !model.ownPlaylists.isEmpty {
+                HStack(alignment: .center) {
                     PresetSectionTitle(title: "Ваши плейлисты", count: model.ownPlaylists.count)
-                    playlistGrid(model.ownPlaylists)
+                    Spacer()
+                    if let book = player.trackActions.playlists {
+                        ActionButton(title: "Новый плейлист", symbol: "plus", filled: false, accent: accent) { book.openDraft() }
+                    }
                 }
+                if model.ownPlaylists.isEmpty { empty("Своих плейлистов пока нет.") } else { playlistGrid(model.ownPlaylists) }
                 if !model.likedPlaylists.isEmpty {
                     PresetSectionTitle(title: "Любимые плейлисты", count: model.likedPlaylists.count)
                     playlistGrid(model.likedPlaylists)
                 }
-                if model.ownPlaylists.isEmpty && model.likedPlaylists.isEmpty { empty("Плейлистов пока нет.") }
             }
         case .albums:
             if model.likedAlbums.isEmpty { empty("Любимых альбомов пока нет.") } else { playlistGrid(model.likedAlbums) }

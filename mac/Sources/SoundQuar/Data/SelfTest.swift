@@ -507,8 +507,8 @@ enum SelfTest {
         check(SidebarView.railWidth < SidebarView.openWidth, "sidebar: rail narrower than the slid-out menu")
 
         // --- A cover view given another address (the player bar on a track change) shows the new picture
-        // The checks that play sound wait for it in real time. SQ_SELFTEST_PART=player, change or rest runs one share of them, so
-        // that the three can run side by side (scripts/selftest.sh); without it everything runs one after another.
+        // The checks that play sound wait for it in real time. SQ_SELFTEST_PART=player, change, flow, access, queue or rest runs one share of them, so
+        // that they can run side by side (scripts/selftest.sh); without it everything runs one after another.
         let part = ProcessInfo.processInfo.environment["SQ_SELFTEST_PART"]
         if part == nil || part == "player" {
             MainActor.assumeIsolated { nativePlaybackCheck() }
@@ -518,7 +518,14 @@ enum SelfTest {
             crossfadeLogicCheck()
             MainActor.assumeIsolated { crossfadeCheck() }
         }
-        if part == nil || part == "rest" {
+        if part == nil || part == "access" {
+            MainActor.assumeIsolated { accessCheck() }
+        }
+        if part == nil || part == "flow" {
+            MainActor.assumeIsolated { flowExpectCheck(); flowCheck(); flowRepeatCheck() }
+        }
+        if part == "playlists" { MainActor.assumeIsolated { playlistWriteCheck() } }       // alone, while working on them
+        if part == nil || part == "queue" {
             sleepLogicCheck()
             miniPlacementCheck()
             MainActor.assumeIsolated { sleepTimerCheck() }
@@ -530,7 +537,10 @@ enum SelfTest {
             MainActor.assumeIsolated { queueBridgeCheck() }
             MainActor.assumeIsolated { playlistLoaderCheck() }
             MainActor.assumeIsolated { playerReliabilityCheck() }
+        }
+        if part == nil || part == "rest" {
             MainActor.assumeIsolated { likeCheck() }
+            MainActor.assumeIsolated { playlistWriteCheck() }
             MainActor.assumeIsolated { coverSwitchCheck() }
             MainActor.assumeIsolated { siteBridgeCheck() }
             MainActor.assumeIsolated { siteGuardCheck() }

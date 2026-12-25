@@ -39,8 +39,8 @@
 
 /* ---------- covers: negatives, their own colours under the pointer and while they play ---------- */
 :root[data-preset='ribs'] .sq-cover { border-radius: 4px; }
-:root[data-preset='ribs'] .sq-cover canvas { position: absolute; inset: 0; width: 100%; height: 100%; transition: opacity .2s ease; }
-:root[data-preset='ribs'] .group:hover .sq-cover canvas, :root[data-preset='ribs'] .sq-cover[data-live='true'] canvas, :root[data-preset='ribs'] .sq-cover:hover canvas { opacity: 0; }
+:root[data-preset='ribs'] .sq-cover canvas:not(.sq-flow) { position: absolute; inset: 0; width: 100%; height: 100%; transition: opacity .2s ease; }
+:root[data-preset='ribs'] .group:hover .sq-cover canvas:not(.sq-flow), :root[data-preset='ribs'] .sq-cover[data-live='true'] canvas:not(.sq-flow), :root[data-preset='ribs'] .sq-cover:hover canvas:not(.sq-flow) { opacity: 0; }
 
 /* ---------- keyboard focus and scrollbars on a light table ---------- */
 :root[data-preset='ribs'] :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
@@ -70,6 +70,12 @@
 .sq-written { animation: sq-written .62s cubic-bezier(.77, 0, .175, 1) both; }
 @keyframes sq-written { from { clip-path: inset(-20px 100% -20px -12px); } to { clip-path: inset(-20px -12px -20px -12px); } }
 @media (prefers-reduced-motion: reduce) { .sq-written { animation: none; } }
+.sq-rubbed { opacity: 0; animation: sq-rubbed .3s linear both; }
+.sq-by { animation: sq-by .62s linear both; }
+@keyframes sq-by { 0%, 35% { opacity: 0; } 100% { opacity: 1; } }
+:is(.sq-rubbed .sq-written, .sq-rubbed .sq-by) { animation: none; }
+@media (prefers-reduced-motion: reduce) { .sq-by { animation: none; } }
+@keyframes sq-rubbed { from { opacity: 1; } to { opacity: 0; } }
 :root[data-preset='ribs'] .sq-icon { border-radius: 3px; }
 :root[data-preset='ribs'] .sq-icon:hover:not(:disabled) { background: color-mix(in srgb, var(--color-ink) 8%, transparent); }
 
@@ -92,7 +98,7 @@
 .sq-wait { width: 14px; height: 14px; flex-shrink: 0; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--color-ink) 25%, transparent); border-top-color: var(--color-ink); animation: sq-turn 1s linear infinite; }
 @keyframes sq-turn { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .sq-develop, .sq-ring-hand, .sq-wait { animation: none; } }
-:root[data-effects='off'] :is(.sq-develop, .sq-ring-hand, .sq-written) { animation: none; }
+:root[data-effects='off'] :is(.sq-develop, .sq-ring-hand, .sq-written, .sq-by) { animation: none; }
 .sq-row { border-radius: 0; }
 .sq-row:hover { background: color-mix(in srgb, var(--color-ink) 7%, transparent); }
 :root[data-preset='ribs'] .sq-divider:focus-visible { outline: none; }

@@ -274,7 +274,7 @@ enum PreviewRenderer {
             }
             // the player card (its blur cannot be captured), the small window, the player bar in the narrowest window, and the
             // queue screen (also in the narrowest window)
-            for name in ["card", "mini", "narrow", "queue", "queue-narrow"] where onlyPages == nil || onlyPages!.contains(name) {
+            for name in ["card", "mini", "narrow", "queue", "queue-narrow", "draft"] where onlyPages == nil || onlyPages!.contains(name) {
                 let file = dir.appendingPathComponent("\(preset.rawValue)-\(name).png")
                 if renderMini(preset: preset, name, to: file) { print("wrote", file.path) }
                 else { print("FAILED", file.path); failures += 1 }
@@ -301,8 +301,8 @@ enum PreviewRenderer {
             return capture(w.contentView!, to: file)
         }
         let narrow = name == "narrow" || name == "queue-narrow"
-        let (window, host, player, _) = makeWindow(page: .home, size: narrow ? NSSize(width: 860, height: 560) : NSSize(width: 1200, height: 800),
-                                                   cardOpen: name == "card", queueOpen: name.hasPrefix("queue"))
+        let (window, host, player, _) = makeWindow(page: name == "draft" ? .library : .home, size: narrow ? NSSize(width: 860, height: 560) : NSSize(width: 1200, height: 800),
+                                                   cardOpen: name == "card", queueOpen: name.hasPrefix("queue"), draftOpen: name == "draft")
         player.sleep.start(.minutes(45))
         defer { player.sleep.cancel(); window.orderOut(nil); window.close() }
         return capture(host, to: file)
@@ -360,7 +360,7 @@ enum PreviewRenderer {
         return 0
     }
 
-    static func makeWindow(page: NavigationModel.Page, size: NSSize, onScreen: Bool = false, cardOpen: Bool = false, queueOpen: Bool = false)
+    static func makeWindow(page: NavigationModel.Page, size: NSSize, onScreen: Bool = false, cardOpen: Bool = false, queueOpen: Bool = false, draftOpen: Bool = false)
         -> (NSWindow, NSHostingView<RootView>, NowPlayingBridge, NavigationModel) {
         let nav = NavigationModel()
         nav.page = page
@@ -380,6 +380,12 @@ enum PreviewRenderer {
         let playlist = PlaylistModel(api: api); playlist.showForPreview(PreviewFixtures.playlistRef, tracks: PreviewFixtures.playlistTracks)
         nav.playlists = playlist
         let player = NowPlayingBridge(); player.showPreview(PreviewFixtures.playing)
+        let book = PlaylistBook(api: api, library: library, page: playlist, player: player)
+        player.trackActions.playlists = book
+        if draftOpen { book.draft = .init(track: PreviewFixtures.track(3), title: "Ночная дорога") }
+        if cardOpen || draftOpen || page == .home {      // the "+" of the player needs a playing track
+            player.queue.showPreview(current: PreviewFixtures.queue.current, upcoming: [], repeatMode: .off)
+        }
         if queueOpen {                                   // open before the window is made: no appearing animation in the picture
             let q = PreviewFixtures.queue
             player.queue.showPreview(current: q.current, upcoming: q.upcoming, repeatMode: .off)
@@ -394,8 +400,12 @@ enum PreviewRenderer {
             updates.showPreview(UpdateOffer(version: v, notes: "Пример заметок к версии.", url: URL(string: "https://github.com/x")!,
                                             sha256: String(repeating: "0", count: 64), size: 1, signature: Data(count: 64)))
         }
+        // SQ_PREVIEW_ACCESS=helped|nothing|… (SQ_PREVIEW_ACCESS_MODE=always|off) draws that state in Settings
+        let access = SiteAccess(load: { nil }, save: { _ in }, systemProxy: { false }, logFile: nil), env = ProcessInfo.processInfo.environment
+        access.showPreview(.init(mode: env["SQ_PREVIEW_ACCESS_MODE"].flatMap(SiteAccess.Mode.init(rawValue:)) ?? .auto,
+                                 state: env["SQ_PREVIEW_ACCESS"].flatMap(SiteAccess.State.init(rawValue:)) ?? .open, covers: env["SQ_PREVIEW_ACCESS_COVERS"] != "0"))
         let root = RootView(nav: nav, theme: theme, webView: webView, api: api, library: library,
-                            catalog: catalog, home: home, playlist: playlist, player: player, presence: player.presence, mini: mini, updates: updates, motion: motion, ambience: ambience, pulse: pulse,
+                            catalog: catalog, home: home, playlist: playlist, player: player, presence: player.presence, mini: mini, updates: updates, access: access, motion: motion, ambience: ambience, pulse: pulse,
                             onDiscordChange: {}, onDebugChange: {})
         let origin = onScreen ? NSPoint(x: 40, y: 40) : NSPoint(x: -30_000, y: -30_000)
         let window = NSWindow(contentRect: NSRect(origin: origin, size: size),

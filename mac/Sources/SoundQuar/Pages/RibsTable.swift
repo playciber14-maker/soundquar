@@ -38,7 +38,7 @@ struct RibsTable: View {
     var body: some View {
         let l = layout, up = upcoming
         // the words lie over the table and never make it wider
-        LightTable(clock: player.clock, track: track.map { "\($0.id)" } ?? "", live: live, liked: live && player.state.liked,
+        LightTable(clock: player.clock, flow: player.flow, track: track.map { "\($0.id)" } ?? "", live: live, liked: live && player.state.liked,
                        duration: (track?.durationMs ?? 0) / 1000, bars: bars,
                        next: up.map { .init(key: $0.key, title: $0.track.title, detail: "\($0.track.artist), \(Clock.format($0.track.durationMs / 1000))") },
                        newYear: newYear, words: l.words,
@@ -59,8 +59,10 @@ struct RibsTable: View {
         if let t = track {
             VStack(alignment: .leading, spacing: 6 * l.u) {
                 PencilTitle(text: t.title, size: l.titleSize, width: l.titleWidth, key: t.id)
-                Text(t.artist).font(PencilTitle.hand(t.artist, l.artistSize)).foregroundStyle(Palette.ornament).lineLimit(1)
-                    .frame(maxWidth: l.titleWidth, alignment: .leading).padding(.leading, 8 * l.u)
+                FlowSwap(player.flow, key: "\(t.id)") {
+                    Text(t.artist).font(PencilTitle.hand(t.artist, l.artistSize)).foregroundStyle(Palette.ornament).lineLimit(1)
+                        .frame(maxWidth: l.titleWidth, alignment: .leading).padding(.leading, 8 * l.u)
+                }
             }
         } else {
             Text(loading ? "Собираю ваш поток…" : "Персональный микс SoundCloud не найден в ваших подборках.")
@@ -86,7 +88,11 @@ struct PencilTitle: View {
     let size: CGFloat, width: CGFloat
     let key: Int
     @State private var written: CGFloat = 1
+    /// The title of the track before, rubbed out while the new one is written.
+    @State private var gone: Shown?
+    @State private var left = 0.0
 
+    private struct Shown: Equatable { let text: String, key: Int }
     struct Fit: Equatable { var font: String, size: CGFloat, lines: [String], width: CGFloat }
 
     private static var faces: [String: NSFont] = [:]
@@ -132,9 +138,9 @@ struct PencilTitle: View {
         return n * line - (n - 1) * f.size * 0.3 + 10 + (n > 1 ? 2 : -f.size * 0.13)
     }
 
-    var body: some View {
+    private func drawing(_ text: String, _ key: Int) -> some View {
         let f = Self.fit(text, size: size, width: width)
-        VStack(alignment: .leading, spacing: 0) {
+        return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: -f.size * 0.3) {
                 ForEach(Array(f.lines.enumerated()), id: \.offset) { _, s in
                     Text(s).font(.custom(f.font, size: f.size)).kerning(-0.02 * f.size).lineLimit(1).truncationMode(.tail)
@@ -147,11 +153,18 @@ struct PencilTitle: View {
         }
         .foregroundStyle(Palette.defaultAccent)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    var body: some View {
+        drawing(text, key)
         .mask(alignment: .leading) { Rectangle().scale(x: written, anchor: .leading).padding(.vertical, -20).padding(.horizontal, -12) }
+        .overlay(alignment: .topLeading) { if let gone { drawing(gone.text, gone.key).opacity(left).allowsHitTesting(false) } }
         .help(text)
         .accessibilityElement(children: .ignore).accessibilityLabel(text)
-        .onChange(of: key) { _, _ in
-            guard MotionGate.current?.running ?? false else { return }
+        .onChange(of: Shown(text: text, key: key)) { was, now in
+            guard was.key != now.key, MotionGate.current?.running ?? false else { return }
+            gone = was; left = 1
+            withAnimation(.easeOut(duration: 0.28)) { left = 0 } completion: { if left == 0 { gone = nil } }
             written = 0
             withAnimation(.timingCurve(0.77, 0, 0.175, 1, duration: 0.62)) { written = 1 }
         }

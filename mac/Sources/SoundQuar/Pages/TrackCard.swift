@@ -24,6 +24,8 @@ extension EnvironmentValues {
 struct ArtworkView: View {
     let url: URL?
     var radius: CGFloat = 16
+    /// The cover of the playing track: a change of track is drawn as a wave.
+    var flow: TrackFlow?
     @Environment(\.playingArtwork) private var playing
     @State private var hover = false
     @State private var color: CGImage?
@@ -31,9 +33,10 @@ struct ArtworkView: View {
     @State private var splitImage: CGImage?   // Glitchcore's colour-split version, made on first hover / play
     @State private var loadedURL: URL?        // the address the pictures above belong to
 
-    init(url: URL?, radius: CGFloat = 16) {
+    init(url: URL?, radius: CGFloat = 16, flow: TrackFlow? = nil) {
         self.url = url
         self.radius = radius
+        self.flow = flow
         _loadedURL = State(initialValue: url)
         // a picture made before (this page shown earlier) appears at once, without the placeholder
         _color = State(initialValue: ImageCache.shared.cached(url, .color))
@@ -55,6 +58,8 @@ struct ArtworkView: View {
     /// Glitchcore: violet and green copies slip sideways on hover and on the playing cover.
     private var split: Bool { SQDesign.look == .glitch && (hover || isPlaying) }
     private var shape: SoftRect { SoftRect(radius: radius) }
+    /// The picture that is seen now (nil: still loading).
+    private var seen: CGImage? { split ? splitImage ?? alt : showAlt ? alt : color }
 
     var body: some View {
         ZStack {
@@ -81,9 +86,15 @@ struct ArtworkView: View {
                         .transition(.opacity)
                 }
             }
-            if SQDesign.look == .y2k { GlossShine() }
+            if SQDesign.look == .y2k, flow == nil { GlossShine() }
         }
         .clipShape(shape)
+        .overlay {
+            if let flow {                    // rounds its own corners: a mask over it would cost a pass on every frame
+                CoverWave(flow: flow, url: loadedURL, picture: seen, film: SQDesign.look == .ribs ? alt : nil, radius: radius)
+                    .overlay { if SQDesign.look == .y2k { GlossShine().clipShape(shape) } }
+            }
+        }
         .overlay {
             if SQDesign.monochromeArt {
                 GrainOverlay().opacity(showAlt ? 0.55 : 0.15).clipShape(shape).allowsHitTesting(false)

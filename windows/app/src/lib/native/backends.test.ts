@@ -52,7 +52,7 @@ describe('makeBackends', () => {
       'https://api-v2.soundcloud.com/me/track_likes/ids?offset=2': { collection: [3], next_href: 'https://api-v2.soundcloud.com/me/track_likes/ids?offset=3' },
       'https://api-v2.soundcloud.com/me/track_likes/ids?offset=3': { collection: [], next_href: 'https://api-v2.soundcloud.com/me/track_likes/ids?offset=4' },
     };
-    const b = makeBackends({ json: (async (p: string) => pages[p]) as never, write: async () => undefined });
+    const b = makeBackends({ json: (async (p: string) => pages[p]) as never, write: async () => 'ok' });
     expect([await b.likes.isLiked(3), await b.likes.isLiked(9)]).toEqual([true, false]);
   });
   test('report writes a play; a failure is silent', async () => {
@@ -69,7 +69,7 @@ describe('makeBackends', () => {
     const b = makeBackends(api);
     expect((await b.more(track(1))).map((t) => t.id)).toEqual([10, 11]);
     expect(api.requests.at(-1)).toBe('/tracks/1/related?limit=20&linked_partitioning=1');
-    expect(await makeBackends({ json: (async () => { throw httpError(500); }) as never, write: async () => undefined }).more(track(1))).toEqual([]);
-    expect(await makeBackends({ json: (async () => ({ collection: 5 })) as never, write: async () => undefined }).more(track(1))).toEqual([]);
+    expect(await makeBackends({ json: (async () => { throw httpError(500); }) as never, write: async () => 'ok' }).more(track(1))).toEqual([]);
+    expect(await makeBackends({ json: (async () => ({ collection: 5 })) as never, write: async () => 'ok' }).more(track(1))).toEqual([]);
   });
 });

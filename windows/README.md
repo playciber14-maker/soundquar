@@ -92,3 +92,8 @@ Windows SDK и CRT скачивает cargo-xwin в `~/Library/Caches/cargo-xwin
 ## 0.12.0: plain black, white and grey
 - Presets `black`, `white`, `gray` (`isPlain` in `app/src/lib/design.ts`): one flat colour for the whole window, greys only, no pattern, glow or moving background; covers keep their colours. They use the shapes of Классика (`shapeOf`), the differences are the `:root[data-plain]` rules at the end of `presets.css`; the site's look is in `app/src/themes/black.css`, `white.css`, `gray.css`.
 - Creepy cute: the sleep timer's menu was cut off at the edge of the player bar (the panel itself was clipped). The stepped outline is now drawn by two layers behind the content.
+
+## 0.14.0: own playlists and the change of a track
+- Playlists: "Добавить в плейлист" in the right-click menu of a track (`app/src/ui/TrackMenu.tsx`), "+" next to the heart, the card «Новый плейлист» (`app/src/ui/NewPlaylist.tsx`). SoundCloud has no command to add one track, only to save the whole list, so `app/src/lib/playlist-writer.ts` reads the playlist again, appends, saves, reads once more and compares; a list that did not come whole is never saved. The only new writes let through are making a playlist and saving the tracks of one (`src-tauri/src/rules.rs`).
+- The next track appears on the screen with its first sound, not when it starts loading (`app/src/lib/native/playback.ts`). While the old one is still heard, pause, seeking and the heart belong to it.
+- The change is drawn as a wave from left to right by the clock of the fade: `app/src/lib/flow.ts`, `app/src/ui/flow/` (cover, waveform, title), `app/src/ribs/xray/` for «На рёбрах». Without animations the new track fades in.

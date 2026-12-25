@@ -18,6 +18,10 @@ final class NativePlayback {
     var onState: ((TrackState) -> Void)?
     /// A short message for the user (a like that failed, a skipped track, a Go+ preview).
     var onNotice: ((String) -> Void)?
+    /// How one track takes the place of another, for the views that show it as a wave. Told before `onState`.
+    var onFlow: ((TrackFlow.Signal) -> Void)?
+    /// The track that will most likely come next: its cover and waveform can be fetched in time.
+    var onUpcoming: ((Track) -> Void)?
     /// After this many tracks in a row that could not be played the player stops (a playlist of blocked tracks, no internet).
     static let maxSkips = 5
 
@@ -135,7 +139,10 @@ final class NativePlayback {
     func pause() {
         guard active else { return }
         player.pause()
-        if fade != nil { spare.pause() }           // in the middle of a crossfade both stop
+        if fade != nil {                           // in the middle of a crossfade both stop, and the picture with them
+            spare.pause()
+            onFlow?(.at(player.currentSeconds, running: false))
+        }
         if state.playing { state.playing = false; onState?(state) }
     }
     /// Drops a request for more tracks that is still on its way (the sleep timer: nothing may start after it).
@@ -314,6 +321,7 @@ final class NativePlayback {
     /// Shows `t` in the player bar, Now Playing and the heart (once per track: a crossfade calls it when it starts).
     private func present(_ t: Track, skipping: Bool, autoplay: Bool, duration: Double = 0) {
         cancelMore()
+        if track?.id != t.id { onFlow?(.began(seconds: fade?.seconds ?? 0, tail: fade?.outLength ?? 0)) }
         track = t
         reported = nil
         stopped = false
@@ -360,6 +368,7 @@ final class NativePlayback {
     /// Asks for the next track's address and opens it paused in the second player. A failure says nothing: the track ends.
     private func prepare(_ n: Track) {
         prepared = Prepared(id: n.id, at: Date())
+        onUpcoming?(n)
         spare.stop()
         let resolve = self.resolve
         spare.load(autoplay: false) { [weak self] in
@@ -401,6 +410,7 @@ final class NativePlayback {
                 let g = Crossfade.gains(elapsed: elapsed, seconds: f.seconds, outLength: f.outLength)
                 self.player.setGain(g.in)
                 self.spare.setGain(g.out)
+                self.onFlow?(.at(elapsed, running: self.state.playing))
                 if elapsed >= max(f.seconds, f.outLength) { self.endFade(); return }
                 try? await Task.sleep(nanoseconds: 50_000_000)
             }
@@ -413,6 +423,7 @@ final class NativePlayback {
         fadeTask = nil
         guard fade != nil else { return }
         fade = nil
+        onFlow?(.ended)
         spare.stop()
         player.setGain(1)
     }
@@ -491,7 +502,11 @@ final class NativePlayback {
             s.position = e.position
             skips = 0
             failedIds = []
-            if reported != t.id { reported = t.id; report(t) }       // once per start; a repeat of the same track is not reported again
+            if reported != t.id {                             // once per start; a repeat of the same track is not reported again
+                reported = t.id
+                report(t)
+                if let n = queue.peekNext(), n.id != t.id { onUpcoming?(n) }
+            }
         case .buffering, .loading:
             s.position = e.position
         case .paused:

@@ -20,7 +20,7 @@ enum NativeSpike {
 
         var link = link
         if let u = URL(string: link), u.host == "on.soundcloud.com" {        // short link: follow the redirect to the real address
-            if let (_, r) = try? await URLSession.shared.data(from: u), let final = r.url, final.host?.hasSuffix("soundcloud.com") == true, final.host != "on.soundcloud.com" {
+            if let (_, r) = try? await Net.data(from: u), let final = r.url, final.host?.hasSuffix("soundcloud.com") == true, final.host != "on.soundcloud.com" {
                 link = final.absoluteString.components(separatedBy: "?").first ?? final.absoluteString
                 note("short link resolved to: \(link)")
             } else { note("short link: could not follow"); return }

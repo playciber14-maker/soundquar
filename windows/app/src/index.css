@@ -41,3 +41,16 @@ input { user-select: text; }
 
 /* Quiet scrollbars: a thin light thumb on a transparent track (the default white bar clashes with the dark pages). */
 * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--color-fade) 22%, transparent) transparent; }
+
+/* The playing track's names when another track comes (ui/flow/NameSwap.tsx): the old words are nearly gone when the new ones come,
+   so they are never read on top of each other. */
+.sq-name-in[data-swap] { animation: sq-name-in .7s both; }
+.sq-name-out { opacity: 0; animation: sq-name-out .7s both; }
+.sq-name-in[data-swap='fade'] { animation-name: sq-name-show; }
+.sq-name-out[data-swap='fade'] { animation-name: sq-name-hide; }
+@keyframes sq-name-in { 0%, 15% { opacity: 0; transform: translateY(35%); animation-timing-function: cubic-bezier(.165, .84, .44, 1); } 100% { opacity: 1; transform: none; } }
+@keyframes sq-name-out { 0% { opacity: 1; transform: none; animation-timing-function: cubic-bezier(.165, .84, .44, 1); } 45% { opacity: 0; } 100% { opacity: 0; transform: translateY(-35%); } }
+@keyframes sq-name-show { 0%, 15% { opacity: 0; } 100% { opacity: 1; } }
+@keyframes sq-name-hide { 0% { opacity: 1; } 45%, 100% { opacity: 0; } }
+/* While a waveform or a line gives way to the next one (ui/flow/BarsWave.tsx), the canvas shows both and the page's own line hides. */
+[data-flow] > .sq-line { visibility: hidden; }

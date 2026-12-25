@@ -143,6 +143,9 @@ describe('repeat the list', () => {
     await flush();
     expect(r.eng.crossfades).toHaveLength(1);
     expect(r.eng.crossfades[0].url).toContain('/1/playlist.m3u8');
+    expect(r.last().title).toBe('Track 2');                       // heard to its end
+    r.eng.emit('loading', 0, 0);
+    r.eng.emit('playing', 0, 200);
     expect(r.last().title).toBe('Track 1');
   });
   test('a list where every track breaks stops after one try of each, with a message', async () => {

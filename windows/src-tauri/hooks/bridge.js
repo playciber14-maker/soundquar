@@ -555,22 +555,24 @@
   // of a surrogate pair (a lone half would make the message invalid). Only the app's own window can start
   // this (the Rust side checks the target); the answer is data for the app, never run as code.
   var CHUNK = 8000, MAX_TEXT = 8000000;
-  window.__sqFetch = function (id, target, kind) {
-    function fail(code) { try { sqPost({ apiResult: id, error: String(code).slice(0, 40) }); } catch (e) {} }
-    function done(text) {
-      text = String(text);
-      if (text.length > MAX_TEXT) return fail('too_big');
-      var parts = [], at = 0;
-      while (at < text.length) {
-        var end = Math.min(text.length, at + CHUNK), c = text.charCodeAt(end - 1);
-        if (end < text.length && c >= 0xD800 && c <= 0xDBFF) end--;
-        parts.push(text.slice(at, end)); at = end;
-      }
-      if (!parts.length) parts.push('');
-      for (var i = 0; i < parts.length; i++) {
-        try { sqPost({ apiResult: id, i: i, n: parts.length, data: parts[i] }); } catch (e) { return; }
-      }
+  function sendFail(id, code) { try { sqPost({ apiResult: id, error: String(code).slice(0, 40) }); } catch (e) {} }
+  function sendText(id, text) {
+    text = String(text);
+    if (text.length > MAX_TEXT) return sendFail(id, 'too_big');
+    var parts = [], at = 0;
+    while (at < text.length) {
+      var end = Math.min(text.length, at + CHUNK), c = text.charCodeAt(end - 1);
+      if (end < text.length && c >= 0xD800 && c <= 0xDBFF) end--;
+      parts.push(text.slice(at, end)); at = end;
     }
+    if (!parts.length) parts.push('');
+    for (var i = 0; i < parts.length; i++) {
+      try { sqPost({ apiResult: id, i: i, n: parts.length, data: parts[i] }); } catch (e) { return; }
+    }
+  }
+  window.__sqFetch = function (id, target, kind) {
+    function fail(code) { sendFail(id, code); }
+    function done(text) { return sendText(id, text); }
     try {
       if (kind === 'wave') {
         fetch(target, { credentials: 'omit' }).then(function (r) { return r.ok ? r.text().then(done) : fail('http_' + r.status); }, function () { fail('network'); });
@@ -587,20 +589,31 @@
     return 'queued';
   };
 
-  // The app's own player (0.7.0) writes two things to the account, like the site's own player and like button do: a played
-  // track (play-history) and a like. The page-side functions (api-bridge.js) take only numbers; the Rust side checks the
-  // shape of the call again. The answer goes back the same way as an apiGet answer: "ok", or an error code.
+  // The app writes to the account what the site's own buttons write: a played track (play-history), a like, and the user's own
+  // playlists (0.14.0: a new one, or the whole list of tracks of one). The page-side functions (api-bridge.js) take only numbers,
+  // a title and yes/no; the Rust side checks the shape of the call again. The answer goes back the same way as an apiGet answer:
+  // "ok", what the site says about a new playlist, or an error code.
   window.__sqWrite = function (id, op, a, b, on) {
-    function fail(code) { try { sqPost({ apiResult: id, error: String(code).slice(0, 40) }); } catch (e) {} }
+    function fail(code) { sendFail(id, code); }
     try {
       var p = op === 'play' ? (window.__sqRecordPlay && window.__sqRecordPlay(a))
-        : op === 'like' ? (window.__sqLike && window.__sqLike(a, b, on === true)) : null;
+        : op === 'like' ? (window.__sqLike && window.__sqLike(a, b, on === true))
+        : op === 'newPlaylist' ? (window.__sqNewPlaylist && window.__sqNewPlaylist(a, on !== false, b))
+        : op === 'setTracks' ? (window.__sqSetPlaylistTracks && window.__sqSetPlaylistTracks(a, b)) : null;
       if (!p) { fail('no_bridge'); return 'queued'; }
       p.then(function (text) {
-        if (text === 'ok') { try { sqPost({ apiResult: id, i: 0, n: 1, data: 'ok' }); } catch (e) {} return; }
+        if (text === 'ok') return sendText(id, 'ok');
         var o = null;
         try { o = JSON.parse(text); } catch (e) {}
-        fail((o && o.__sqError) || 'failed');
+        if (!o || typeof o !== 'object') return fail('failed');
+        if (o.__sqError) return fail(o.__sqError);
+        if (op === 'setTracks') return sendText(id, 'ok');
+        if (op !== 'newPlaylist') return fail('failed');
+        var u = o.user || {};
+        sendText(id, JSON.stringify({
+          id: o.id, title: o.title, track_count: o.track_count, public: o.public, sharing: o.sharing, user_id: o.user_id,
+          permalink_url: o.permalink_url, artwork_url: o.artwork_url, is_album: o.is_album, user: { id: u.id, username: u.username }
+        }));
       }, function () { fail('exception'); });
     } catch (e) { fail('exception'); }
     return 'queued';
