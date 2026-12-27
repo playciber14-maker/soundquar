@@ -14,6 +14,8 @@ struct SettingsPage: View {
     @AppStorage(Season.key) var outfit = Season.Mode.season.rawValue
     @AppStorage(SkullSection.key) var open = SkullSection.look.rawValue
     let api: SCApi
+    let eq: EqualizerModel
+    let openEqualizer: () -> Void
     @State var cacheCleared = false
     var bottomInset: CGFloat = 0
     var onDiscordChange: () -> Void
@@ -26,6 +28,7 @@ struct SettingsPage: View {
     @State var miniOnTop = Prefs.miniOnTop
     @State var miniHotKey = Prefs.miniHotKey
     @State var updateChecks = Prefs.updateChecks
+    @State var lyrics = Prefs.lyrics ?? false
     @State var dataCheck = ""
     @State var checking = false
 
@@ -43,6 +46,7 @@ struct SettingsPage: View {
                 appearanceCard
                 accessCard
                 cssCard
+                soundCard
                 miniCard
                 discordCard
                 updatesCard
@@ -251,6 +255,19 @@ struct SettingsPage: View {
 
     // MARK: Mini player
 
+    private var soundCard: some View {
+        SettingsCard(title: "ЭКВАЛАЙЗЕР", symbol: "slider.vertical.3", accent: accent) {
+            EqualizerWatch(eq: eq) {
+                VStack(alignment: .leading, spacing: 18) {
+                    SettingRow(title: "Включить эквалайзер", detail: EqualizerWatch<EmptyView>.detail(eq), accent: accent) {
+                        Toggle("", isOn: Binding(get: { eq.settings.on }, set: { v in eq.change { $0.on = v } }))
+                    }
+                    PillButton(title: "Открыть ползунки", symbol: "slider.vertical.3", accent: accent, filled: false, action: openEqualizer)
+                }
+            }
+        }
+    }
+
     private var miniCard: some View {
         SettingsCard(title: "МИНИ-ПЛЕЕР", symbol: "pip", accent: accent) {
             VStack(alignment: .leading, spacing: 18) {
@@ -299,7 +316,7 @@ struct SettingsPage: View {
         SettingsCard(title: "ОБНОВЛЕНИЯ", symbol: "arrow.down.circle", accent: accent) {
             VStack(alignment: .leading, spacing: 18) {
                 SettingRow(title: "Проверять обновления",
-                           detail: "При запуске и раз в 6 часов SoundQuar смотрит на GitHub, вышла ли новая версия. Тогда вверху окна появится кнопка «Доступно обновление». Ставится только по нажатию и только с проверенной подписью. О тебе ничего не отправляется.",
+                           detail: "При запуске и раз в 6 часов SoundQuar смотрит на GitHub, вышла ли новая версия. Тогда в окне появится карточка, а если окна не видно, придёт уведомление. Ставится только по нажатию и только с проверенной подписью. О тебе ничего не отправляется.",
                            accent: accent) {
                     Toggle("", isOn: $updateChecks)
                         .onChange(of: updateChecks) { _, v in updates.setEnabled(v) }
@@ -324,6 +341,15 @@ struct SettingsPage: View {
                            accent: accent) {
                     Toggle("", isOn: $continueAfterList)
                         .onChange(of: continueAfterList) { _, v in Prefs.continueAfterList = v }
+                }
+                if SQDesign.plain {                       // the big screen is there only in the plain themes
+                    SettingRow(title: "Искать тексты песен",
+                               detail: "Для большого экрана «Сейчас играет». Название, исполнитель и длина играющего трека уходят на lrclib.net, открытую базу текстов. Ничего другого туда не отправляется.",
+                               accent: accent) {
+                        Toggle("", isOn: $lyrics)
+                            .onChange(of: lyrics) { _, v in if v != (Prefs.lyrics ?? false) { Prefs.lyrics = v } }
+                            .onReceive(NotificationCenter.default.publisher(for: Prefs.lyricsChanged)) { _ in lyrics = Prefs.lyrics ?? false }
+                    }
                 }
                 SettingRow(title: "Плавный переход между треками",
                            detail: "Конец одного трека плавно сменяется началом следующего. Не применяется, если трек короткий, он последний в очереди, вы перемотали его к самому концу или адрес следующего ещё не получен: тогда трек просто заканчивается.",

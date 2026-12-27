@@ -1,5 +1,5 @@
 import {
-  EMPTY_STATE, OPTIMISTIC, clampVolume, hasTrack, isSiteState, mergePlaying, normalizeInput, sameExceptPosition, type Expect, type SiteState,
+  EMPTY_STATE, OPTIMISTIC, clampVolume, displayPosition, hasTrack, isSiteState, mergePlaying, normalizeInput, sameExceptPosition, type Expect, type SiteState,
 } from './player';
 import type { Track } from './models';
 import { batchesAfter, leadingKnown, type Opened, type Resolver } from './native/open';
@@ -131,12 +131,16 @@ export class PlayerStore {
     this.clock = c;
     this.clockSubs.forEach((f) => f());
   }
-  private publishShown() {
+  /** `told`: the position is news (the player reports it, or the person chose it). Otherwise it goes on from the last report: a
+   *  like or a pause must not throw the time back to that report. */
+  private publishShown(told = false) {
+    const c = this.clock, now = this.now();
+    if (!told) this.shown = { ...this.shown, position: displayPosition(c.position, c.at, now, c.playing, c.duration) };
     const t = this.trackOf(this.shown);
     const same = sameExceptPosition({ ...(t as SiteState), position: 0 }, { ...(this.view.track as SiteState), position: 0 });
     const has = hasTrack(this.shown);
     this.setView({ track: same ? this.view.track : t, hasTrack: has, queueOpen: this.view.queueOpen && has });
-    this.setClock({ position: this.shown.position, at: this.now(), duration: this.shown.duration, playing: this.shown.playing });
+    this.setClock({ position: this.shown.position, at: now, duration: this.shown.duration, playing: this.shown.playing });
   }
 
   // ---- from the site ------------------------------------------------------------------------
@@ -170,7 +174,7 @@ export class PlayerStore {
     this.keepShuffle(next, now);
     this.shown = next;
     if (s.title && s.title !== this.lastTitle) { this.lastTitle = s.title; this.pushVolume(); }
-    this.publishShown();
+    this.publishShown(true);
   }
 
   /** The own player reports that a start is over (the first sound, or a stop with a message). */
@@ -242,7 +246,7 @@ export class PlayerStore {
     if (this.shown.duration <= 0) return;
     const f = Math.min(1, Math.max(0, fraction));
     this.shown = { ...this.shown, position: f * this.shown.duration };
-    this.publishShown();
+    this.publishShown(true);
     this.send('seekTo', [f], 'Не удалось перемотать.');
   }
 

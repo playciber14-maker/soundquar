@@ -7,6 +7,7 @@ struct PlayerBar: View {
     @ObservedObject var nav: NavigationModel
     @EnvironmentObject private var ambience: Ambience
     let mini: MiniPlayer
+    let now: NowScreen
     let accent: Color
 
     static let height: CGFloat = 122
@@ -32,8 +33,7 @@ struct PlayerBar: View {
     private func row(_ s: TrackState, _ fit: Fit) -> some View {
         let compact = fit != .full
         return HStack(spacing: compact ? 12 : 16) {
-            ArtworkView(url: Artwork.sized(s.artworkURL, "t200x200"), radius: SQDesign.look == .gothic ? 1 : SQDesign.look == .ribs ? 4 : 12, flow: player.flow)
-                .frame(width: 52, height: 52)
+            BarCover(url: Artwork.sized(s.artworkURL, "t200x200"), radius: SQDesign.look == .gothic ? 1 : SQDesign.look == .ribs ? 4 : 12, flow: player.flow, now: now, under: now.under)
                 .pulseGlow(accent, radius: 14)
 
             let wide: CGFloat = fit == .full ? 200 : (fit == .compact ? 110 : 96)
@@ -90,7 +90,8 @@ struct PlayerBar: View {
                         .foregroundStyle(Palette.textSecondary)
                         .frame(width: 38, alignment: .leading)
                 }
-                if fit != .tight {
+                if fit != .tight {          // in the narrowest window it is opened from Settings and with ⇧⌘E
+                    EqualizerButton(eq: player.equalizer, presence: player.presence, accent: accent) { player.toggleEqualizer() }
                     control("arrow.up.right", 14) { nav.openURL(s.trackURL) }
                         .help("Открыть трек на сайте")
                 }
@@ -316,13 +317,16 @@ struct PlayerProgressRow: View {
 /// The player bar's place at the bottom of the window; the bar steps aside while the player card is open.
 struct PlayerBarSlot: View {
     @ObservedObject var mini: MiniPlayer
+    /// Under the big screen the bar is not drawn.
+    @ObservedObject var under: NowUnder
+    let now: NowScreen
     let player: NowPlayingBridge
     let nav: NavigationModel
     let accent: Color
     var body: some View {
         ZStack {
-            if !mini.cardOpen {
-                PlayerBar(player: player, nav: nav, mini: mini, accent: accent)
+            if !mini.cardOpen, !under.covered {
+                PlayerBar(player: player, nav: nav, mini: mini, now: now, accent: accent)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }

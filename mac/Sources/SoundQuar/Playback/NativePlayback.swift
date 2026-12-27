@@ -252,6 +252,27 @@ final class NativePlayback {
 
     func setVolume(_ v: Double) { player.setVolume(v); spare.setVolume(v) }
 
+    /// The equalizer for both players (a transition goes through it on both sides).
+    func setEqualizer(_ sound: EqualizerSound, on: @escaping @MainActor () -> Bool) {
+        for p in [player, spare] {
+            p.equalizer = sound
+            p.equalizerOn = on
+            p.onRoute = { [weak self] in self?.onEqualizer?() }
+        }
+    }
+    /// The playing track went into the filters, out of them, or cannot go there.
+    var onEqualizer: (() -> Void)?
+    /// The equalizer is on, but this track cannot go through it.
+    var beyondEqualizer: Bool { active && player.beyondEqualizer }
+    var equalized: Bool { active && player.equalized }
+    /// It was turned on while a track plays.
+    func equalizerTurnedOn() {
+        guard active else { return }
+        if !player.equalized { endFade() }
+        dropPrepared()
+        player.reroute()
+    }
+
     /// The default output device changed (called by the app's CoreAudio listener).
     func outputDeviceChanged() { player.outputDeviceChanged(); spare.outputDeviceChanged() }
 
@@ -263,6 +284,12 @@ final class NativePlayback {
     var playersForTests: (current: (running: Bool, level: Double), other: (running: Bool, level: Double)) {
         ((player.isRunning, player.outputLevel), (spare.isRunning, spare.outputLevel))
     }
+
+    var otherEqualizedForTests: Bool { spare.equalized }
+    /// Tests: a made-up player instead of SoundCloud's.
+    func setWidgets(_ w: @escaping @MainActor (Int) -> WidgetTrack) { player.widgets = w; spare.widgets = w }
+    /// SoundCloud's own player plays the current track.
+    var embedded: Bool { active && player.embedded }
 
     /// Tests: the system pauses the sound behind the app's back.
     func pauseBehindTheBack() { player.pauseBehindTheBack() }
@@ -307,6 +334,8 @@ final class NativePlayback {
 
     private func begin(_ t: Track, skipping: Bool, autoplay: Bool = true) {
         endFade()                                   // Next / Previous / another track: the old sound stops at once
+        if let p = prepared, p.id == t.id, !p.failed, spare.embedded, spare.status == .paused,
+           Date().timeIntervalSince(p.at) <= Crossfade.preparedTTL, hasOutput() { takePrepared(t, skipping: skipping, autoplay: autoplay); return }
         dropPrepared()
         present(t, skipping: skipping, autoplay: autoplay)
         guard hasOutput() else { noOutput(); return }
@@ -316,6 +345,17 @@ final class NativePlayback {
             if s.preview { self?.notePreview(t) }
             return s.url
         }
+    }
+
+    /// `t` stands ready in SoundCloud's own player: it only has to be started. The old track stops first.
+    private func takePrepared(_ t: Track, skipping: Bool, autoplay: Bool) {
+        let preview = prepared?.preview ?? false
+        prepared = nil
+        player.stop()
+        swap(&player, &spare)
+        present(t, skipping: skipping, autoplay: autoplay, duration: player.duration)
+        if preview { notePreview(t) }
+        if autoplay { player.play() }
     }
 
     /// Shows `t` in the player bar, Now Playing and the heart (once per track: a crossfade calls it when it starts).
@@ -341,25 +381,28 @@ final class NativePlayback {
         s.skipping = skipping
         state = s
         onState?(s)
+        onEqualizer?()
         refreshLiked(t)
     }
 
     // MARK: Crossfade
 
-    /// Twice a second while a track plays: opens the next track in time and starts the transition (`Crossfade`).
+    /// Twice a second while a track plays: opens the next track in time and starts the transition (`Crossfade`). A track for
+    /// SoundCloud's own player is opened in time as well, also without the setting (it takes longer to start); there is no
+    /// transition from or into such a track.
     private func considerCrossfade() {
         guard fade == nil, let cur = track else { return }
-        let seconds = crossfade()
+        let seconds = crossfade(), smooth = seconds >= Double(Crossfade.minSeconds) && !player.embedded
         // repeat of one track (or a round of one): no transition into itself, the track starts again when it ends
-        guard seconds >= Double(Crossfade.minSeconds), let n = queue.peekAdvance(), n.id != cur.id, !stopAtEnd()
+        guard let n = queue.peekAdvance(), n.id != cur.id, !stopAtEnd(), smooth || n.locked == true
         else { dropPrepared(); return }
         if let p = prepared, p.id != n.id || Date().timeIntervalSince(p.at) > Crossfade.preparedTTL { dropPrepared() }
         let d = state.duration, pos = state.position
-        if prepared == nil, Crossfade.shouldPrepare(seconds: seconds, duration: d, position: pos, hasNext: true,
-                                                    blocked: fadeBlocked, lead: prepareLead) {
+        if prepared == nil, n.locked == true ? d > 0 && d - pos <= prepareLead + (smooth ? seconds : 0)
+            : Crossfade.shouldPrepare(seconds: seconds, duration: d, position: pos, hasNext: true, blocked: fadeBlocked, lead: prepareLead) {
             prepare(n)
         }
-        let ready = prepared.map { $0.id == n.id && !$0.failed } == true && spare.status == .paused
+        let ready = smooth && prepared.map { $0.id == n.id && !$0.failed } == true && spare.status == .paused && !spare.embedded
         guard Crossfade.shouldStart(seconds: seconds, duration: d, position: pos, hasNext: true, nextReady: ready,
                                     playing: state.playing, blocked: fadeBlocked), hasOutput() else { return }
         startCrossfade(n, seconds: seconds, left: d - pos)

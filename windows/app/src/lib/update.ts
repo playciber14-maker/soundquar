@@ -11,7 +11,9 @@ export const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const UPDATE_TICK_MS = 15 * 60 * 1000;
 
 const KEY = 'sq.updateCheck';
-const ATTEMPT_KEY = 'sq.updateAttempt';
+const ATTEMPT_KEY = 'sq.updateAttempt', LATER_KEY = 'sq.updateLater', TOLD_KEY = 'sq.updateTold';
+/** "Позже" on the card: that version keeps quiet for a day (0.16.0). */
+export const UPDATE_LATER_MS = 24 * 60 * 60 * 1000;
 
 /** "Check for updates": on unless the person turned it off. */
 export function loadUpdateChecks(kv: KeyValue): boolean {
@@ -70,6 +72,20 @@ export function attemptResult(kv: KeyValue, current: string): string | null {
   return isNewer(current, v) ? `Обновление ${v} не установилось. SoundQuar работает в версии ${current}. Попробуй ещё раз или скачай новую версию со страницы релизов на GitHub.` : null;
 }
 
+/** How long the card about `version` still keeps quiet, in ms; 0: it may be shown. A clock set back does not make the day longer. */
+export function laterLeft(kv: KeyValue, version: string, now: number): number {
+  try {
+    const x = JSON.parse(kv.get(LATER_KEY) || 'null') as { version?: unknown; until?: unknown } | null, left = typeof x?.until === 'number' ? x.until - now : 0;
+    return x?.version === version && left > 0 && left <= UPDATE_LATER_MS ? left : 0;
+  } catch { return 0; }
+}
+/** What is new, without its own heading: the card has one. */
+export function newsOf(notes: string): string {
+  const lines = notes.trim().split(/\r?\n/);
+  if (lines.length > 1 && /^#*\s*что нового/i.test(lines[0])) lines.shift();
+  return lines.join('\n').trim();
+}
+
 export interface UpdateOffer { version: string; notes: string }
 export type UpdatePhase =
   | { kind: 'idle' }
@@ -79,6 +95,8 @@ export type UpdatePhase =
 export interface UpdateView {
   current: string;
   offer: UpdateOffer | null;      // the button shows only with an offer
+  /** The card about it is on the screen: until it is installed or put off for a day. */
+  card: boolean;
   phase: UpdatePhase;
   checking: boolean;
   manualResult: string | null;    // the answer to "Check now"
@@ -94,6 +112,10 @@ export interface UpdateDeps {
   /** Downloads, checks and starts the installer; the app then quits. Rejects with an error code. */
   install: () => Promise<void>;
   now?: () => number;
+  /** Can the window be seen? If not, the system's notification tells about a new version, once for each. */
+  seen?: () => boolean;
+  /** Shows the notification about a version; null takes it away. */
+  notice?: (version: string | null) => void;
 }
 
 export class UpdateModel {
@@ -106,7 +128,7 @@ export class UpdateModel {
   fetches = 0;
 
   constructor(private d: UpdateDeps) {
-    this.view = { current: d.current, offer: null, phase: { kind: 'idle' }, checking: false, manualResult: null, enabled: loadUpdateChecks(d.kv) };
+    this.view = { current: d.current, offer: null, card: false, phase: { kind: 'idle' }, checking: false, manualResult: null, enabled: loadUpdateChecks(d.kv) };
   }
   getView = () => this.view;
   subscribe = (cb: () => void) => { this.subs.add(cb); return () => { this.subs.delete(cb); }; };
@@ -121,8 +143,9 @@ export class UpdateModel {
   }
   stop() { this.timers.forEach((t) => { clearTimeout(t); clearInterval(t); }); this.timers = []; }
 
-  /** An automatic check, if it is on and its time has come. */
+  /** An automatic check, if it is on and its time has come; a card that was put off comes back here too. */
   async tick() {
+    if (this.view.offer && !this.view.card) this.remind();
     if (!shouldAutoCheck(this.view.enabled, this.last, this.now())) return;
     await this.check(false);
   }
@@ -131,6 +154,7 @@ export class UpdateModel {
     saveUpdateChecks(this.d.kv, on);
     // turned off: the button goes away (unless an install is already running)
     this.set(on ? { enabled: on } : { enabled: on, ...(this.view.phase.kind === 'idle' || this.view.phase.kind === 'failed' ? { offer: null, phase: { kind: 'idle' as const } } : {}) });
+    this.remind();
   }
 
   /** Asks the server. `manual`: from "Check now" (works even with automatic checks off), says what it found. */
@@ -148,10 +172,35 @@ export class UpdateModel {
         phase: offer && this.view.offer?.version === offer.version ? this.view.phase : { kind: 'idle' },
         ...(manual ? { manualResult: offer ? `Доступно обновление ${offer.version}.` : 'Установлена последняя версия.' } : {}),
       });
+      this.remind();
     } catch (e) {
       // automatic checks stay quiet about errors
       this.set({ checking: false, ...(manual ? { manualResult: updateErrorText(e) } : {}) });
     }
+  }
+
+  // ---- the card and the notification ----
+  private remind() {
+    const { offer, card } = this.view;
+    if (!offer) { if (card) this.set({ card: false }); this.d.notice?.(null); return; }
+    if (laterLeft(this.d.kv, offer.version, this.now()) > 0) { if (card) this.set({ card: false }); return; }
+    if (!card) this.set({ card: true });
+    if (this.d.seen?.() !== false) return;
+    try { if (this.d.kv.get(TOLD_KEY) === offer.version) return; this.d.kv.set(TOLD_KEY, offer.version); } catch { return; }      // it could not be remembered: better no notification than one every six hours
+    this.d.notice?.(offer.version);
+  }
+  /** "Позже": the card is back in a day, or at once with a newer version. The button in the top bar stays. */
+  later() {
+    const { offer, phase } = this.view;
+    if (!offer || this.busy) return;
+    try { this.d.kv.set(LATER_KEY, JSON.stringify({ version: offer.version, until: this.now() + UPDATE_LATER_MS })); } catch { /* storage may be unavailable: gone until the next check */ }
+    this.set({ card: false, ...(phase.kind === 'failed' ? { phase: { kind: 'idle' as const } } : {}) });
+    this.d.notice?.(null);
+  }
+  /** The notification was clicked: the card, even if it was put off. */
+  showCard() {
+    try { this.d.kv.set(LATER_KEY, ''); } catch { /* storage may be unavailable */ }
+    if (this.view.offer && !this.view.card) this.set({ card: true });
   }
 
   /** Only from the button. On success the app quits for the installer; on failure it keeps running and says why. */
@@ -179,5 +228,5 @@ export class UpdateModel {
   }
 
   /** Previews only: show an offer without asking anything. */
-  showPreview(offer: UpdateOffer) { this.set({ offer }); }
+  showPreview(offer: UpdateOffer, card = false) { this.set({ offer, card }); }
 }

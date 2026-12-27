@@ -33,7 +33,11 @@ export interface Track {
   createdAt: number | null;
   displayDate: number | null;     // release date set by the artist (may lie in the future)
   waveformUrl: string | null;
+  credit?: string;                // the artist of the release; the page may belong to a label
+  fullMs?: number;                // the whole track; `durationMs` is 30 s when only a piece may be played
 }
+/** Only a piece of it can be played (a Go+ track without the subscription). */
+export const isPiece = (t: Track) => t.fullMs !== undefined && t.fullMs - t.durationMs > 2000;
 
 export function parseTrack(j: unknown): Track | null {
   if (!isObj(j)) return null;
@@ -57,6 +61,8 @@ export function parseTrack(j: unknown): Track | null {
     createdAt: parseDate(j.created_at),
     displayDate: parseDate(j.display_date),
     waveformUrl: url(j.waveform_url),
+    credit: (isObj(j.publisher_metadata) ? str(j.publisher_metadata.artist)?.trim() : '') || undefined,
+    fullMs: num(j.full_duration),
   };
 }
 

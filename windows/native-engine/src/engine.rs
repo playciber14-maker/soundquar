@@ -6,6 +6,7 @@
 //! the stream address and what to do after a failure (a fresh address, the next track, the site) are the caller's business.
 use crate::decode::AacDecoder;
 use crate::demux::{self, InitInfo, SegmentFrames};
+use crate::eq::Setting;
 use crate::error::{EngineError, Result};
 use crate::fetch::Fetcher;
 use crate::hls::{self, MediaPlaylist, Playlist};
@@ -54,6 +55,7 @@ enum Cmd {
     Pause,
     Seek(f64),
     Volume(f32),
+    Equalizer(Setting),
     Stop,
     Shutdown,
 }
@@ -92,6 +94,7 @@ impl Engine {
     pub fn pause(&self) { let _ = self.tx.send(Cmd::Pause); }
     pub fn seek(&self, seconds: f64) { let _ = self.tx.send(Cmd::Seek(seconds)); }
     pub fn set_volume(&self, v: f32) { let _ = self.tx.send(Cmd::Volume(v)); }
+    pub fn set_equalizer(&self, s: Setting) { let _ = self.tx.send(Cmd::Equalizer(s)); }
     pub fn stop(&self) { let _ = self.tx.send(Cmd::Stop); }
 }
 
@@ -307,6 +310,7 @@ impl Worker {
             }
             Cmd::Seek(t) => { self.seek(t); self.update_status(); }
             Cmd::Volume(v) => self.sink.set_volume(v),
+            Cmd::Equalizer(s) => self.sink.set_equalizer(&s),
             Cmd::Stop => {
                 self.sess = None;
                 self.fade_stop = None;

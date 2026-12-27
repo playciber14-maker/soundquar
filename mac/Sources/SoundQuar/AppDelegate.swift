@@ -105,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item("Next Track", #selector(nextTrack), String(UnicodeScalar(NSRightArrowFunctionKey)!), target: self),
             item("Previous Track", #selector(previousTrack), String(UnicodeScalar(NSLeftArrowFunctionKey)!), target: self),
             .separator(),
+            item("Equalizer", #selector(toggleEqualizer), "e", mods: [.command, .shift], target: self),
             sleepMenu(),
         ]))
 
@@ -113,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item("Close", #selector(NSWindow.performClose(_:)), "w"),
             item("Show SoundQuar", #selector(showMain), "0", target: self),
             .separator(),
+            item("Now Playing", #selector(toggleNowPlaying), "n", mods: [.command, .shift], target: self),
             item("Player Card", #selector(togglePlayerCard), "m", mods: [.command, .shift], target: self),
             item("Mini Player", #selector(toggleMiniPlayer), "m", mods: [.command, .option, .control], target: self),
         ]))
@@ -147,6 +149,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(setSleepTimer(_:)):
             i.state = i.tag >= 0 && sleep.mode == (i.tag == 0 ? .endOfTrack : .minutes(i.tag)) ? .on : .off
             return i.tag == -1 ? sleep.mode != nil : i.tag == 0 ? sleep.canEndWithTrack : mainWindow.nowPlaying.state.hasTrack
+        case #selector(toggleNowPlaying): i.state = mainWindow.now.isShown ? .on : .off; return mainWindow.now.isShown || mainWindow.now.available
+        case #selector(toggleEqualizer): i.state = mainWindow.nowPlaying.presence.equalizerOpen ? .on : .off
         case #selector(toggleMiniPlayer): i.state = mini.windowOpen ? .on : .off
         case #selector(togglePlayerCard): i.state = mini.cardOpen ? .on : .off
         default: break
@@ -155,20 +159,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc func toggleMiniPlayer() { mainWindow.mini.toggleWindow() }
+    /// The big screen (only in the black, white and grey themes).
+    @objc func toggleNowPlaying() { if !mainWindow.now.isShown { mainWindow.show() }; mainWindow.now.toggle() }
+    @objc func toggleEqualizer() {
+        mainWindow.show()
+        if mainWindow.mini.cardOpen { mainWindow.mini.toggleCard() }        // the card would lie over it
+        mainWindow.nowPlaying.toggleEqualizer()
+    }
     @objc func togglePlayerCard() { mainWindow.mini.toggleCard() }
 
     @objc func reload() { mainWindow.navigation.reload() }
     @objc func goBack() { mainWindow.navigation.back() }
     @objc func goForward() { mainWindow.navigation.forward() }
-    @objc func goHome() { mainWindow.navigation.open(.home) }
+    @objc func goHome() { mainWindow.now.close(); mainWindow.navigation.open(.home) }
     @objc func showSettings() {
         mainWindow.show()
+        mainWindow.now.close()
         mainWindow.navigation.openSettings()
     }
 
     @objc func playPause() { mainWindow.nowPlaying.send(.toggle) }
     @objc func nextTrack() { mainWindow.nowPlaying.send(.next) }
     @objc func previousTrack() { mainWindow.nowPlaying.send(.previous) }
-    @objc func focusSearch() { mainWindow.show(); mainWindow.navigation.focusSearch() }
+    @objc func focusSearch() { mainWindow.show(); mainWindow.now.close(); mainWindow.navigation.focusSearch() }
     @objc func showMain() { mainWindow.show() }
 }

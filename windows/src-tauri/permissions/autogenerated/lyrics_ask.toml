@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lyrics-ask"
+description = "Enables the lyrics_ask command without any pre-configured scope."
+commands.allow = ["lyrics_ask"]
+
+[[permission]]
+identifier = "deny-lyrics-ask"
+description = "Denies the lyrics_ask command without any pre-configured scope."
+commands.deny = ["lyrics_ask"]

@@ -16,6 +16,19 @@ enum Prefs {
         set { d.set(Crossfade.clamp(newValue), forKey: "crossfadeSeconds") }
     }
 
+    /// The equalizer: on or off, the sliders, the user's own presets (Equalizer/EqualizerSettings, JSON). nil: never touched.
+    static var equalizer: String? {
+        get { d.string(forKey: "equalizer") }
+        set { d.set(newValue, forKey: "equalizer") }
+    }
+
+    /// Words of the playing song on the big screen (Data/Lyrics.swift). nil: not asked yet, and then nothing is looked for.
+    static var lyrics: Bool? {
+        get { d.object(forKey: "lyrics") as? Bool }
+        set { d.set(newValue, forKey: "lyrics"); NotificationCenter.default.post(name: lyricsChanged, object: nil) }
+    }
+    static let lyricsChanged = Notification.Name("SoundQuarLyricsChanged")
+
     /// The small player window stays over other apps' windows. On by default.
     static var miniOnTop: Bool {
         get { d.object(forKey: "miniOnTop") as? Bool ?? true }
@@ -44,6 +57,16 @@ enum Prefs {
     static var updateChecks: Bool {
         get { d.object(forKey: "updateChecks") as? Bool ?? true }
         set { d.set(newValue, forKey: "updateChecks") }
+    }
+
+    /// The version put off with "Позже" and until when, and the last version the system told about (Update/UpdateReminder).
+    static var updateLater: String? {
+        get { d.string(forKey: "updateLater") }
+        set { d.set(newValue, forKey: "updateLater") }
+    }
+    static var updateTold: String? {
+        get { d.string(forKey: "updateTold") }
+        set { d.set(newValue, forKey: "updateTold") }
     }
 
     /// "Access to SoundCloud": the choice in Settings and what helped last time (Access/AccessMemory). nil: never started yet.

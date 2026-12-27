@@ -36,6 +36,7 @@ export interface SettingsModel {
   access: (AccessReport & { text: string; set: (m: AccessMode) => void; restart: () => void }) | null;
   openSite: () => void; hideSite: () => void;
   volume: number; onVolume: (percent: number) => void; shuffle: boolean; onShuffle: (v: boolean) => void;
+  equalizer: { on: boolean; text: string; set: (v: boolean) => void; open: () => void };
   fade?: { value: number; min: number; max: number; start: number; set: (seconds: number) => void };
   tray?: { on: boolean; set: (v: boolean) => void };
   cleared: boolean; onClear: () => void;
@@ -203,7 +204,7 @@ const Css = ({ m }: { m: SettingsModel }) => (
 );
 const Updates = ({ m }: { m: SettingsModel }) => (
   <>
-    <Turn title="Проверять обновления" detail="Раз в несколько часов SoundQuar смотрит, вышла ли новая версия, и показывает кнопку вверху окна. Ставится обновление только по нажатию, после проверки цифровой подписи. Запрос идёт к странице релизов SoundQuar на GitHub, без данных о тебе." on={m.checks} set={m.onChecks} />
+    <Turn title="Проверять обновления" detail="Раз в несколько часов SoundQuar смотрит, вышла ли новая версия. Тогда в окне появится карточка, а если окна не видно, придёт уведомление. Ставится обновление только по нажатию, после проверки цифровой подписи. Запрос идёт к странице релизов SoundQuar на GitHub, без данных о тебе." on={m.checks} set={m.onChecks} />
     <Row title={`Версия ${m.version}`} detail={m.checked}>{(id) => <Plain onClick={m.onCheck} disabled={!m.onCheck || m.checking} by={id} className="-mt-2 -mr-[22px]">Проверить сейчас</Plain>}</Row>
   </>
 );
@@ -238,6 +239,7 @@ function Extra({ m, narrow }: { m: SettingsModel; narrow: boolean }) {
       <Part title="Воспроизведение">
         <Row title="Громкость" detail="Громкость SoundQuar. Общую громкость Windows она не меняет.">{() => <><BoneSlider value={m.volume} min={0} max={100} width={long} label="Громкость" text={`${m.volume}%`} onChange={m.onVolume} /><span className="w-11 text-[16px] tabular-nums text-ink">{m.volume}%</span></>}</Row>
         <Turn title="Перемешивание" detail="По умолчанию выключено: плейлист играет по порядку." on={m.shuffle} set={m.onShuffle} />
+        <Row title="Эквалайзер" detail={m.equalizer.text}>{(id) => <><Plain onClick={m.equalizer.open} by={id} className="-my-2">Открыть</Plain><BoneSwitch on={m.equalizer.on} onChange={m.equalizer.set} label="Эквалайзер" describedBy={id} /></>}</Row>
         {f && <Row title="Плавный переход между треками" detail="Конец одного трека плавно сменяется началом следующего. Не применяется, если трек короткий, он последний в очереди или адрес следующего ещё не получен: тогда трек просто заканчивается.">
           {(id) => <>{f.value > 0 && <><BoneSlider value={f.value} min={f.min} max={f.max} width={narrow ? 90 : 130} label="Длительность перехода, секунд" text={`${f.value} с`} onChange={f.set} /><span className="w-[34px] text-[16px] tabular-nums text-ink">{f.value} с</span></>}<BoneSwitch on={f.value > 0} onChange={(v) => f.set(v ? f.start : 0)} label="Плавный переход между треками" describedBy={id} /></>}
         </Row>}

@@ -1,4 +1,5 @@
 // Invented data for browser previews (no Tauri, no network): names and numbers are made up.
+import type { LyricsFetch } from './lyrics';
 import { ApiError } from './api';
 import type { PlaylistSite } from './playlist-writer';
 import { fingerprint } from './genres';
@@ -142,5 +143,22 @@ export function previewPlaylistSite(own: () => PlaylistItem[]): PlaylistSite {
       return { id, title, public: !isPrivate, track_count: tracks.length, user_id: 1, user: { id: 1, username: 'Me' } };
     },
     write: async (id, tracks) => { await wait(200); if (asked('refuse')) throw new ApiError('http_403'); lists.set(id, tracks); },
+  };
+}
+
+const SONG = ['Город гаснет за стеклом', 'Мы едем медленно домой', 'And the radio is low', 'Every light we pass is slow', 'Дождь рисует на окне короткие дороги, по которым никто не ходит до самого утра', '夜の舟は静かに遠くへ流れていく', 'Hold on', 'Не спеши', 'Там, где кончается мост', 'I can hear the river turning'];
+/** A pretend LRCLIB for the browser previews: ?words=timed (lines with seconds), loose (without), busy (429), garbage; otherwise it knows nothing. */
+export function previewLyrics(): LyricsFetch {
+  const mode = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('words');
+  const stamp = (t: number) => `[${String(Math.floor(t / 60)).padStart(2, '0')}:${(t % 60).toFixed(2).padStart(5, '0')}]`;
+  return async (path, query) => {
+    await new Promise((r) => setTimeout(r, 250));
+    const q = Object.fromEntries(query), d = Number(q.duration) || 0;
+    if (mode === 'busy') return { status: 429, body: '', retryAfter: '3' };
+    if (mode === 'garbage') return { status: 200, body: '{"syncedLyrics": 7, "x', retryAfter: null };
+    if (path !== 'get' || (mode !== 'timed' && mode !== 'loose')) return { status: 404, body: '{}', retryAfter: null };
+    const lines: string[] = [];
+    for (let t = 9, i = 0; t < d - 12; i++) { lines.push(`${mode === 'timed' ? stamp(t) : ''}${SONG[i % SONG.length]}`); t += i % 9 === 8 ? 16 : i % 5 === 3 ? 1.4 : 3.2 + (i % 3) * 0.8; if (i % 9 === 8 && mode === 'loose') lines.push(''); }
+    return { status: 200, body: JSON.stringify({ trackName: q.track_name, artistName: q.artist_name, duration: d, instrumental: false, plainLyrics: mode === 'loose' ? lines.join('\n') : null, syncedLyrics: mode === 'timed' ? lines.join('\n') : null }), retryAfter: null };
   };
 }

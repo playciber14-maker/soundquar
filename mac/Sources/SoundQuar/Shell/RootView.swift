@@ -20,6 +20,9 @@ struct RootView: View {
     let player: NowPlayingBridge
     @ObservedObject var presence: PlayerPresence
     let mini: MiniPlayer
+    /// The big "Сейчас играет" screen; while it covers the window the pages under it are hidden.
+    let now: NowScreen
+    @ObservedObject var under: NowUnder
     let updates: UpdateController
     let access: SiteAccess
     let motion: MotionGate
@@ -37,7 +40,7 @@ struct RootView: View {
             // Each page lives in its own hosting view. A hidden one is not updated: when the data loads in
             // the background it would otherwise redraw every kept page at once (scrolling the shown one
             // dropped to 16 frames/s on real data, 2026-11-27). It catches up when shown again.
-            PageHost(page: page, visible: shown, content: content()
+            PageHost(page: page, visible: shown && !under.covered, content: content()
                 .environmentObject(motion)
                 .environmentObject(ambience)
                 .environmentObject(pulse)
@@ -71,6 +74,7 @@ struct RootView: View {
             Color.clear.frame(width: SidebarView.railWidth)
             VStack(spacing: 0) {
                 TopBarView(nav: nav, theme: theme, updates: updates)
+                    .allowsHitTesting(!under.covered).accessibilityHidden(under.covered)        // no tooltips through the big screen
                 ZStack {
                     // The site stays loaded (music keeps playing) while a native page is shown.
                     // It is covered by the native page's opaque background instead of being made
@@ -78,7 +82,7 @@ struct RootView: View {
                     // then does not draw a newly opened track page, so its Play button never appears.
                     WebViewHost(webView: webView)
                         .allowsHitTesting(nav.page == .web)
-                        .accessibilityHidden(nav.page != .web)
+                        .accessibilityHidden(nav.page != .web || under.covered)
                     // One opaque living background under all native pages (the site must not show through
                     // while pages cross-fade), shown and removed without animation.
                     // (It is the pages' background, not a sibling: as a sibling its 10-a-second pulse updates
@@ -107,7 +111,7 @@ struct RootView: View {
                                      bottomInset: presence.hasTrack ? PlayerBar.height + 22 : 0)
                     }
                     pageLayer(.settings) {
-                        SettingsPage(theme: theme, nav: nav, mini: mini, updates: updates, access: access, api: api, bottomInset: presence.hasTrack ? PlayerBar.height + 22 : 0,
+                        SettingsPage(theme: theme, nav: nav, mini: mini, updates: updates, access: access, api: api, eq: player.equalizer, openEqualizer: { player.openEqualizer() }, bottomInset: presence.hasTrack ? PlayerBar.height + 22 : 0,
                                      onDiscordChange: onDiscordChange, onDebugChange: onDebugChange)
                     }
                     }
@@ -118,7 +122,7 @@ struct RootView: View {
                 .animation(.easeInOut(duration: 0.18), value: nav.page)
                 .overlay(alignment: .bottom) {
                     if presence.hasTrack {
-                        PlayerBarSlot(mini: mini, player: player, nav: nav, accent: theme.effectiveAccent)
+                        PlayerBarSlot(mini: mini, under: under, now: now, player: player, nav: nav, accent: theme.effectiveAccent)
                             .frame(maxWidth: SQDesign.look == .ribs ? .infinity : 1040)
                             .padding(.horizontal, SQDesign.look == .ribs ? 0 : 22).padding(.bottom, SQDesign.look == .ribs ? 0 : 16)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -135,6 +139,22 @@ struct RootView: View {
                     }
                 }
                 .animation(.spring(response: 0.35, dampingFraction: 0.88), value: presence.queueOpen)
+                // the equalizer, in the same place
+                .overlay(alignment: .bottomTrailing) {
+                    if presence.equalizerOpen && !under.covered {
+                        EqualizerPanel(eq: player.equalizer, accent: theme.effectiveAccent) { player.closeEqualizer() }
+                            .padding(.top, SQDesign.look == .ribs ? 0 : 12).padding(.trailing, SQDesign.look == .ribs ? 30 : 22)
+                            .padding(.bottom, !presence.hasTrack ? 24 : SQDesign.look == .ribs ? PlayerBar.height + 14 : PlayerBar.height + 16 + 10)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .animation(.spring(response: 0.35, dampingFraction: 0.88), value: presence.equalizerOpen)
+                // a new version: by the menu, above the player bar (the queue and the equalizer are on the other side)
+                .overlay(alignment: .bottomLeading) {
+                    UpdateSlot(updates: updates, hidden: under.covered, accent: theme.effectiveAccent)
+                        .padding(.leading, 22)
+                        .padding(.bottom, !presence.hasTrack ? 24 : SQDesign.look == .ribs ? PlayerBar.height + 14 : PlayerBar.height + 16 + 10)
+                }
                 .overlay(alignment: .bottom) {
                     if let notice = presence.notice {
                         Text(notice)
@@ -153,8 +173,14 @@ struct RootView: View {
             .background(LinearGradient(colors: [Palette.contentTop, Palette.contentBottom],
                                        startPoint: .topLeading, endPoint: .bottomTrailing))
         }
-            SidebarView(nav: nav, theme: theme)
-                .zIndex(1)
+            if !under.covered {                     // else it would slide out under the big screen when the mouse is at the edge
+                SidebarView(nav: nav, theme: theme)
+                    .zIndex(1).transition(.identity)
+            }
+            NowOverlay(now: now, player: player, accent: theme.effectiveAccent)
+                .zIndex(1.5)
+            EqualizerOverNow(under: under, presence: presence, player: player, accent: theme.effectiveAccent)
+                .zIndex(1.7)
             MiniPlayerOverlay(mini: mini, player: player, accent: theme.effectiveAccent)
                 .zIndex(2)
             if let book = player.trackActions.playlists { NewPlaylistOverlay(book: book, accent: theme.effectiveAccent).zIndex(3) }

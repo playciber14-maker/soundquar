@@ -13,6 +13,8 @@ export interface SiteState {
   canLike: boolean;
   shuffle: boolean;
   canShuffle: boolean;
+  /** SoundCloud's own player plays it (native/widget.ts): the equalizer cannot touch it. */
+  asIs?: boolean;
 }
 
 export const EMPTY_STATE: SiteState = {
@@ -38,7 +40,7 @@ export function hasTrack(s: SiteState): boolean {
 export function sameExceptPosition(a: SiteState, b: SiteState): boolean {
   return a.title === b.title && a.artist === b.artist && a.artwork === b.artwork && a.url === b.url
     && a.duration === b.duration && a.playing === b.playing && a.liked === b.liked && a.canLike === b.canLike
-    && a.shuffle === b.shuffle && a.canShuffle === b.canShuffle;
+    && a.shuffle === b.shuffle && a.canShuffle === b.canShuffle && !a.asIs === !b.asIs;
 }
 
 /** Play/Pause pressed in the app shows at once; the page's reports keep it until they agree or time runs out. */

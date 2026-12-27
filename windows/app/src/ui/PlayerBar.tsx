@@ -14,6 +14,10 @@ import { NameSwap } from './flow/NameSwap';
 import { SleepButton } from './MiniPlayer';
 import { AddPlayingButton } from './TrackMenu';
 import { SpineSeek } from '../ribs/Spine';
+import { isPlain } from '../lib/design';
+import type { NowScreen } from '../now/screen';
+import type { EqualizerModel } from '../lib/equalizer';
+import { EqualizerButton } from './EqualizerPanel';
 
 function useView(s: PlayerStore) { return useSyncExternalStore(s.subscribeView, s.getView); }
 
@@ -74,12 +78,25 @@ function IconBtn({ label, on, disabled, onClick, children }: { label: string; on
 }
 
 /** The repeat button says what it does now; a press goes off → list → track → off. */
-const REPEAT_LABEL = { off: 'Повтор выключен: повторять список', all: 'Повтор списка: повторять трек', one: 'Повтор трека: выключить повтор' } as const;
+export const REPEAT_LABEL = { off: 'Повтор выключен: повторять список', all: 'Повтор списка: повторять трек', one: 'Повтор трека: выключить повтор' } as const;
+
+/** The cover in the plain looks: a button that opens the big screen. It steps out while its cover is there. */
+function BarCover({ now, children }: { now: NowScreen; children: React.ReactNode }) {
+  const { coverAway } = useSyncExternalStore(now.subscribe, now.getState);
+  return (
+    <button type="button" ref={(el) => { now.barCover = el; return () => { if (now.barCover === el) now.barCover = null; }; }} title="Открыть большой экран (Ctrl+Shift+N)" aria-label="Открыть большой экран"
+      onMouseDown={(e) => e.preventDefault()} onClick={() => now.open()} style={{ visibility: coverAway ? 'hidden' : undefined }}
+      className="group relative size-[52px] shrink-0 rounded-lg transition-transform duration-100 active:scale-[.94]">
+      {children}
+      <span aria-hidden className="pointer-events-none absolute inset-0 grid place-items-center rounded-lg bg-black/45 text-white opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100"><I.Up size={20} /></span>
+    </button>
+  );
+}
 
 const pathOf = (u: string) => { try { return new URL(u).pathname; } catch { return '/'; } };
 
 /** The floating player panel at the bottom of the page (Mac: PlayerBar). Only while a track is loaded. */
-export function PlayerBar({ store: s, waveformFor, onMini }: { store: PlayerStore; waveformFor: (trackUrl: string) => Promise<number[]>; onMini: () => void }) {
+export function PlayerBar({ store: s, waveformFor, now, equalizer, onMini }: { store: PlayerStore; waveformFor: (trackUrl: string) => Promise<number[]>; now: NowScreen; equalizer: EqualizerModel; onMini: () => void }) {
   const v = useView(s);
   const { preset } = useDesign();
   const ribs = preset === 'ribs';
@@ -96,7 +113,8 @@ export function PlayerBar({ store: s, waveformFor, onMini }: { store: PlayerStor
         <motion.footer initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ type: 'spring', stiffness: 260, damping: 28 }}
           className={`${ribs ? 'sq-lower-rail' : 'sq-panel max-w-[1040px] shadow-[0_10px_24px_rgba(0,0,0,.45)]'} pointer-events-auto flex w-full flex-col gap-2 px-[22px] py-3.5`} style={{ minHeight: 122 }}>
           <div className="flex items-center gap-4 max-[1120px]:gap-2.5">
-            <Cover url={t.artwork || null} title={t.title} size="t200x200" live flow={s} className="size-[52px] shrink-0 !rounded-lg" />
+            {isPlain(preset) ? <BarCover now={now}><Cover url={t.artwork || null} title={t.title} size="t200x200" live flow={s} className="size-[52px] shrink-0 !rounded-lg" /></BarCover>
+              : <Cover url={t.artwork || null} title={t.title} size="t200x200" live flow={s} className="size-[52px] shrink-0 !rounded-lg" />}
             <div className={`w-[200px] min-w-0 transition-opacity max-[1120px]:w-[120px] ${v.skipping ? 'opacity-40' : ''}`}>
               <NameSwap flow={s} id={t.url || t.title}>
                 <div className="truncate text-[15px] font-semibold" style={{ fontFamily: 'var(--font-display)' }}>{t.title}</div>
@@ -142,6 +160,7 @@ export function PlayerBar({ store: s, waveformFor, onMini }: { store: PlayerStor
               <input type="range" min={0} max={100} value={shownVolume} aria-label="Громкость SoundQuar" title="Громкость SoundQuar"
                 onChange={(e) => s.setVolume(Number(e.target.value) / 100)} className="h-1 w-20 cursor-pointer accent-accent max-[1120px]:w-14" />
               <span className="font-label w-10 text-[11px] tabular-nums text-ink-2 max-[1120px]:hidden">{shownVolume}%</span>
+              <span className="contents max-[940px]:hidden"><EqualizerButton model={equalizer} /></span>
               <IconBtn label="Мини-плеер (Ctrl+Shift+M)" onClick={onMini}><I.Mini size={16} /></IconBtn>
               <span className="contents max-[1120px]:hidden"><IconBtn label="Открыть трек на сайте" onClick={() => void siteOpen(pathOf(t.url))}><I.External size={15} /></IconBtn></span>
             </div>

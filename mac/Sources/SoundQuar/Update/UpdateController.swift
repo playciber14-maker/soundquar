@@ -15,7 +15,9 @@ final class UpdateController: ObservableObject {
     }
 
     /// A newer version offered by the latest release (nil: nothing to show).
-    @Published private(set) var offer: UpdateOffer?
+    @Published private(set) var offer: UpdateOffer? { didSet { remind() } }
+    /// The card about it is on the screen: until it is installed or put off for a day.
+    @Published private(set) var card = false
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var checking = false
     /// The answer to "Check now" (Settings); automatic checks say nothing.
@@ -25,6 +27,17 @@ final class UpdateController: ObservableObject {
     /// Whether music plays (a short warning before installing) and how to stop it.
     var isPlaying: () -> Bool = { false }
     var stopPlayback: () -> Void = {}
+
+    /// Whether the window can be seen now. If not, the system tells about a new version, once for each.
+    var isSeen: () -> Bool = { true }
+    var tell: (UpdateOffer) -> Void = { _ in }
+    var untell: () -> Void = {}
+    var clock: () -> Date = { Date() }
+    var loadLater: () -> String? = { Prefs.updateLater }
+    var saveLater: (String?) -> Void = { Prefs.updateLater = $0 }
+    var loadTold: () -> String? = { Prefs.updateTold }
+    var saveTold: (String?) -> Void = { Prefs.updateTold = $0 }
+    private var wake: Task<Void, Never>?
 
     private let fetch: () async throws -> Data
     private let key: Curve25519.Signing.PublicKey?
@@ -91,7 +104,7 @@ final class UpdateController: ObservableObject {
             let data = try await fetch()
             let o = try UpdateManifest.parse(data)
             if UpdateDecision.shouldShow(current: current, offered: o.version) {
-                if o != offer { offer = o; if case .failed = phase { phase = .idle } }
+                if o != offer { offer = o; if case .failed = phase { phase = .idle } } else { remind() }
                 if manual { manualResult = "Доступно обновление \(o.version)." }
             } else {
                 if !busy { offer = nil }
@@ -106,6 +119,41 @@ final class UpdateController: ObservableObject {
             // automatic checks stay silent (no network, GitHub down): the next one comes in 6 hours
             if manual { manualResult = (error as? UpdateError)?.errorDescription ?? "Не удалось проверить: описание обновления на GitHub не читается." }
         }
+    }
+
+    // MARK: The card and the notification
+
+    private func remind() {
+        wake?.cancel(); wake = nil
+        guard let offer else { if card { card = false }; untell(); return }
+        let now = clock()
+        if let left = AppMode.preview ? nil : UpdateLater(json: loadLater())?.left(for: offer.version, now: now) {
+            card = false
+            wake = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(left + 1))
+                if !Task.isCancelled { self?.remind() }
+            }
+            return
+        }
+        if !card { card = true }
+        if !AppMode.preview, !isSeen(), loadTold() != offer.version.description {
+            saveTold(offer.version.description)
+            tell(offer)
+        }
+    }
+
+    /// "Позже": the card is back in a day, or at once with a newer version. The button in the top bar stays.
+    func later() {
+        guard let offer, !busy else { return }
+        if case .failed = phase { phase = .idle }
+        saveLater(UpdateLater(offer.version, now: clock()).json)
+        untell()
+        remind()
+    }
+    /// The notification was clicked: the card, even if it was put off.
+    func showCard() {
+        saveLater(nil)
+        remind()
     }
 
     // MARK: Install

@@ -9,6 +9,7 @@ import type { EngineEvent, EnginePort } from './engine';
 import { PlayQueue, type QueueEntry, type RepeatMode } from './queue';
 import { errorCode, type Backends, type NativeLog } from './backends';
 import { StreamError, resolveStreamInfo, type Stream } from './stream';
+import { PREPARE_LEAD_S, widgetTrack } from './widget';
 
 /** Pauses before the 1st..4th try to get a stream address and start it (the Mac ladder), and the other numbers of the Mac player. */
 export const LADDER_MS = [0, 300, 800, 2000];
@@ -33,6 +34,7 @@ export const NOTICE_TOO_MANY = `Подряд не удалось сыграть 
 
 /** Why a track could not be played, in words for the person. */
 export function skipReason(code: string): string {
+  if (/refused/.test(code)) return 'трек защищён, SoundCloud не дал его сыграть';
   if (/no_format|unsupported/.test(code)) return 'этот формат звука не поддерживается';
   if (/no_media/.test(code)) return 'у трека нет звука';
   if (/http_404/.test(code)) return 'трек удалён';
@@ -121,6 +123,7 @@ export class NativePlayback {
   private likeBusy: number | null = null;
   private coming: Coming | null = null;
   private comingTimer: ReturnType<typeof setInterval> | undefined;
+  private embedded = false;                     // SoundCloud's own player plays this track (widget.ts): no crossfade, no equalizer
   private noFade = false;                       // a crossfade out of this track has failed: it just ends
   private settling = false;                     // a next track was called off: its last events may still arrive
   private mixing = 0;                           // seconds of the transition whose picture still moves, 0: none
@@ -334,7 +337,7 @@ export class NativePlayback {
     this.place(startAt);
     this.recoveryBase = startAt;
     this.duration = track.durationMs / 1000;
-    this.usedAhead = false;
+    this.usedAhead = this.embedded = false;
     this.fresh = false;                       // events of the stream that is still playing do not count any more
     this.clearTimers();
     this.timing = autoplay ? { from: this.now(), address: 0, attempt: 1, fade: false } : null;
@@ -355,6 +358,7 @@ export class NativePlayback {
         if (g !== this.gen) return;
         const url = stream.url;
         this.usedAhead = early !== null;
+        this.embedded = widgetTrack(url) !== null;
         this.tellPreview(track, stream);
         if (this.timing) { this.timing.address = this.now() - this.timing.from; this.timing.attempt = attempt + 1; }
         await this.d.engine.volume(this.volume);
@@ -479,7 +483,7 @@ export class NativePlayback {
     if (e.status === 'playing') {
       if (this.startTimer) { clearTimeout(this.startTimer); this.startTimer = undefined; }
       if (this.timing) {
-        this.log('engine_start', `ok address=${this.timing.address}ms total=${this.now() - this.timing.from}ms${this.usedAhead ? ' ahead' : ''}${this.timing.fade ? ' fade' : ''}`, this.timing.attempt);
+        this.log('engine_start', `ok address=${this.timing.address}ms total=${this.now() - this.timing.from}ms${this.usedAhead ? ' ahead' : ''}${this.timing.fade ? ' fade' : ''}${this.embedded ? ' embedded' : ''}`, this.timing.attempt);
         this.timing = null;
       }
       if (this.reportStart) { this.reportStart = false; this.d.emit({ playResult: 'started' }); }
@@ -488,6 +492,7 @@ export class NativePlayback {
       this.skips = 0;
       this.failedIds.clear();
       this.prepareNext();
+      this.prepareEmbedded();
       this.maybeCrossfade();
       if (this.reported !== this.track.id) { this.reported = this.track.id; this.d.account?.report(this.track); }
     }
@@ -507,12 +512,20 @@ export class NativePlayback {
     void resolveStreamInfo(this.d.api, n.id, false).then((s) => { entry.stream = s; }, () => undefined);
   }
 
+  /** The next track is one for SoundCloud's own player, which takes longer to start: it is opened in time. */
+  private prepareEmbedded() {
+    const a = this.ahead;
+    if (!a?.stream || widgetTrack(a.stream.url) === null || this.duration - this.position > PREPARE_LEAD_S || this.queue.peekAdvance()?.id !== a.id) return;
+    this.d.engine.prepare?.(a.stream.url);
+  }
+
   /** For the sleep timer: how many seconds before the end of this track the next one will start (the same conditions as
    *  maybeCrossfade, without the address check: that one is fetched in the background); 0 when the track simply ends. */
   crossfadeLead(): number {
     const seconds = this.d.crossfade?.() ?? 0;
-    if (!(seconds >= 0.5) || !this.track || this.duration < seconds * 2 + CROSSFADE_LEAD_S || this.d.stopAtEnd?.()) return 0;
-    const n = this.queue.peekAdvance();
+    if (!(seconds >= 0.5) || !this.track || this.embedded || this.duration < seconds * 2 + CROSSFADE_LEAD_S || this.d.stopAtEnd?.()) return 0;
+    const n = this.queue.peekAdvance(), a = this.ahead;
+    if (a?.id === n?.id && a?.stream && widgetTrack(a.stream.url) !== null) return 0;
     if (!n || n.id === this.track.id) return 0;          // repeat of one track (or a round of one): it just ends and starts again
     return seconds + CROSSFADE_LEAD_S;
   }
@@ -520,13 +533,14 @@ export class NativePlayback {
   /** Near the end of a track, with the next one's address known: starts the next one under it (the engine does the fade). */
   private maybeCrossfade() {
     const seconds = this.d.crossfade?.() ?? 0;
-    if (!(seconds >= 0.5) || !this.wantPlaying || !this.track || this.coming || this.noFade || this.duration < seconds * 2 + CROSSFADE_LEAD_S) return;
+    if (!(seconds >= 0.5) || !this.wantPlaying || !this.track || this.embedded || this.coming || this.noFade || this.duration < seconds * 2 + CROSSFADE_LEAD_S) return;
     const left = this.duration - this.position;
     if (left > seconds + CROSSFADE_LEAD_S || left < CROSSFADE_LAST_S) return;
     if (this.d.stopAtEnd?.()) return;          // the sleep timer stops at the end of this track: nothing is faded in
     const n = this.queue.peekAdvance(), a = this.ahead;
     if (!n || n.id === this.track.id) return;  // repeat of one track: no crossfade into itself, it starts again at the end
     if (!a || a.id !== n.id || !a.stream || this.now() - a.at >= AHEAD_TTL_MS) return;       // without the address ready, the track just ends
+    if (widgetTrack(a.stream.url) !== null) return;      // there is no fading into SoundCloud's own player
     this.ahead = null;
     void this.bring({
       track: n, stream: a.stream, at: a.at, seconds, liked: null, loading: false, leaving: false, then: null, word: null,
@@ -751,7 +765,7 @@ export class NativePlayback {
     const s: SiteState = {
       title: t.title || 'Без названия', artist: t.artist, artwork: t.artworkUrl ?? '', url: t.permalinkUrl ?? '',
       duration: this.duration, position: Math.min(this.here(), this.duration || this.here()), playing,
-      liked: this.liked, canLike: !!this.d.account?.likes, shuffle: this.queue.shuffle, canShuffle: true,
+      liked: this.liked, canLike: !!this.d.account?.likes, shuffle: this.queue.shuffle, canShuffle: true, asIs: this.embedded,
     };
     this.d.emit(s);
     this.queueChanged();

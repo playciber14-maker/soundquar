@@ -21,6 +21,10 @@ symphonia = { version = "0.5.5", default-features = false, features = ["aac"] }
 ureq = "3"
 cpal = { version = "0.18", optional = true }
 
+[dev-dependencies]
+# reads the table the Mac version, the window and this engine are checked with (scripts/eq-cases.json)
+serde_json = "1"
+
 [profile.release]
 opt-level = "s"
 lto = true

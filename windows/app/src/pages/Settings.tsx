@@ -6,7 +6,8 @@ import { PageHeading } from '../ui/PageHead';
 import { RibsSettings } from '../ribs/pages/Settings';
 import { PresetCard } from '../ui/PresetCard';
 import { useDesign } from '../ui/design';
-import { EFFECTS, PRESETS, PRESET_IDS, pageHead } from '../lib/design';
+import { EFFECTS, PRESETS, PRESET_IDS, isPlain, pageHead } from '../lib/design';
+import type { LyricsModel } from '../lib/lyrics';
 import { apiLogSet, customCssRead, discordConfig, inTauri, miniConfig, miniOpen, revealFile, setCloseToTray, siteOpen, siteShow } from '../lib/tauri';
 import { MINI_HOTKEY_TEXT, loadMiniSettings, saveMiniSettings, type MiniSettings } from '../lib/mini';
 import { webStorage } from '../lib/store';
@@ -19,6 +20,7 @@ import { customFile, siteStyleStore } from '../ui/SiteStyleSync';
 import type { UpdateModel } from '../lib/update';
 import { ACCESS_ABOUT, ACCESS_MODES, accessText, pendingText, type AccessModel } from '../lib/access';
 import { APP_VERSION } from '../lib/version';
+import { eq, settingsLine, type EqualizerModel } from '../lib/equalizer';
 
 const SWATCHES = ['#b44cf0', '#ff5500', '#3b82f6', '#22c55e', '#ef4444', '#f59e0b', '#ec4899'];
 const CHIP_BG: Record<string, string> = { violet: 'linear-gradient(135deg,#3a1a52,#1a0d26)', amoled: '#000', default: '#121212' };
@@ -50,8 +52,10 @@ const Btn = ({ onClick, children }: { onClick: () => void; children: React.React
   <button type="button" onClick={onClick} className="sq-btn sq-btn-ghost px-4 py-2 text-sm">{children}</button>
 );
 
-export function Settings({ store: s, library, updates, access, onClose }: { store: PlayerStore; library: LibraryModel; updates: UpdateModel; access: AccessModel; onClose: () => void }) {
+export function Settings({ store: s, library, updates, equalizer, access, lyrics, onClose }: { store: PlayerStore; library: LibraryModel; updates: UpdateModel; equalizer: EqualizerModel; access: AccessModel; lyrics: LyricsModel; onClose: () => void }) {
+  const wanted = useSyncExternalStore(lyrics.subscribe, lyrics.wanted) === true;
   const upd = useSyncExternalStore(updates.subscribe, updates.getView);
+  const sound = useSyncExternalStore(equalizer.subscribe, equalizer.getView);
   const reach = useSyncExternalStore(access.subscribe, access.getView);
   const v = useSyncExternalStore(s.subscribeView, s.getView);
   const { preset, setPreset, effects, setEffects } = useDesign();
@@ -89,6 +93,7 @@ export function Settings({ store: s, library, updates, access, onClose }: { stor
         access: reach && { ...reach, text: accessText(reach) + pendingText(reach), set: (m) => void access.setMode(m), restart: () => void access.restart() },
         openSite: () => void siteOpen('/'), hideSite: () => void siteShow(false),
         volume: volumePercent(v.volume), onVolume: (p) => s.setVolume(p / 100), shuffle: v.shuffleWanted, onShuffle: (on) => s.setShuffle(on),
+        equalizer: { on: sound.settings.on, text: settingsLine(sound), set: (on) => equalizer.change(eq.turn(on)), open: equalizer.show },
         fade: all ? { value: fade, min: CROSSFADE_MIN, max: CROSSFADE_MAX, start: CROSSFADE_DEFAULT, set: changeFade } : undefined,
         tray: all ? { on: toTray, set: changeTray } : undefined, cleared, onClear: clear,
         logs: all ? { on: apiLog, set: changeApiLog, show: () => void revealFile('log').catch(() => undefined), folder: () => void revealFile('logs').catch(() => undefined) } : undefined,
@@ -188,6 +193,17 @@ export function Settings({ store: s, library, updates, access, onClose }: { stor
             <span className={`absolute top-0.5 size-5 rounded-full bg-white transition-all ${v.shuffleWanted ? 'left-[22px]' : 'left-0.5'}`} />
           </button>
         </Row>
+        <Row label="Эквалайзер" hint={settingsLine(sound)}>
+          <div className="flex items-center gap-3">
+            <Btn onClick={equalizer.show}>Открыть</Btn>
+            <Switch on={sound.settings.on} label="Эквалайзер" onClick={() => equalizer.change(eq.turn(!sound.settings.on))} />
+          </div>
+        </Row>
+        {isPlain(preset) && (
+          <Row label="Искать тексты песен" hint="Для большого экрана «Сейчас играет». Название, исполнитель и длина играющего трека уходят на lrclib.net, открытую базу текстов. Ничего другого туда не отправляется.">
+            <Switch on={wanted} label="Искать тексты песен" onClick={() => lyrics.decide(!wanted)} />
+          </Row>
+        )}
         {inTauri() && (
           <Row label="Плавный переход между треками" hint="Конец одного трека плавно сменяется началом следующего. Не применяется, если трек короткий, он последний в очереди или адрес следующего ещё не получен: тогда трек просто заканчивается.">
             <div className="flex items-center gap-3">
@@ -232,7 +248,7 @@ export function Settings({ store: s, library, updates, access, onClose }: { stor
         </Row>
       </Card>
       <Card title="Обновления">
-        <Row label="Проверять обновления" hint="Раз в несколько часов SoundQuar смотрит, вышла ли новая версия, и показывает кнопку вверху окна. Ставится обновление только по нажатию, после проверки цифровой подписи. Запрос идёт к странице релизов SoundQuar на GitHub, без данных о тебе.">
+        <Row label="Проверять обновления" hint="Раз в несколько часов SoundQuar смотрит, вышла ли новая версия. Тогда в окне появится карточка, а если окна не видно, придёт уведомление. Ставится обновление только по нажатию, после проверки цифровой подписи. Запрос идёт к странице релизов SoundQuar на GitHub, без данных о тебе.">
           <Switch on={upd.enabled} label="Проверять обновления" onClick={() => updates.setEnabled(!upd.enabled)} />
         </Row>
         <Row label={`Версия ${APP_VERSION}`} hint={upd.checking ? 'Проверка…' : upd.manualResult ?? undefined}>

@@ -34,7 +34,9 @@ export function QueuePanel({ store: s }: { store: PlayerStore }) {
   );
 }
 
-function QueueCard({ s }: { s: PlayerStore }) {
+/** The rows of what comes next with their dragging, for the queue screen and for the big screen (now/NowView.tsx). `scrolls` goes
+ *  onto the box that scrolls, `list` somewhere inside it. */
+export function useQueueList(s: PlayerStore) {
   const q = useQueue(s);
   const { preset } = useDesign();
   const items = useMemo(() => queueItems(q), [q]);
@@ -43,11 +45,6 @@ function QueueCard({ s }: { s: PlayerStore }) {
   const [drag, setDrag] = useState<{ from: number; item: number; y: number; to: number } | null>(null);
   const dragRef = useRef(drag);
   dragRef.current = drag;
-  useEffect(() => {
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) s.closeQueue(); };
-    window.addEventListener('keydown', esc);
-    return () => window.removeEventListener('keydown', esc);
-  }, [s]);
   useEffect(() => {
     const el = scroller.current;
     if (!el) return undefined;
@@ -112,6 +109,16 @@ function QueueCard({ s }: { s: PlayerStore }) {
       {drag && <div aria-hidden className="pointer-events-none absolute inset-x-2 h-0.5 rounded-full bg-accent" style={{ top: lineTop(items, drag) }} />}
     </div>
   );
+  return { q, n, tail, tagColor, ribs, scrolls, list };
+}
+
+function QueueCard({ s }: { s: PlayerStore }) {
+  const { q, n, tail, tagColor, ribs, scrolls, list } = useQueueList(s);
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) s.closeQueue(); };
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, [s]);
   if (ribs) return (
     <QueueFilm count={n} onClear={() => s.clearUpcoming()} onClose={() => s.closeQueue()}>
       <div {...scrolls} className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-width:thin]">

@@ -5,6 +5,7 @@ import Foundation
 enum Net {
     private struct Now {
         var session = URLSession(configuration: .default)
+        var sound = Net.quiet(nil)
         var door: StreamDoor?
         var helped = false
         var turn = 0
@@ -21,6 +22,7 @@ enum Net {
         let old = lock.withLock {
             let old = now.session
             now.session = session
+            now.sound = quiet(port)
             // made once and kept: a track that plays through it goes on when the help is turned off
             if let port, now.door == nil { now.door = StreamDoor(through: port) }
             now.helped = port != nil
@@ -35,6 +37,18 @@ enum Net {
 
     /// The address AVPlayer opens: a local one while the help is on, else the stream's own.
     static func stream(_ url: URL) -> URL { lock.withLock { now.helped ? now.door : nil }?.local(url) ?? url }
+
+    /// For the pieces of a song (`OneFile`): no cookies, nothing kept.
+    static func sound() -> URLSession { lock.withLock { now.sound } }
+    private static func quiet(_ port: UInt16?) -> URLSession {
+        let c = URLSessionConfiguration.ephemeral
+        if let port { c.proxyConfigurations = [Fetch.proxy(port)] }
+        c.timeoutIntervalForRequest = 15
+        c.httpCookieAcceptPolicy = .never
+        c.httpShouldSetCookies = false
+        c.urlCache = nil
+        return URLSession(configuration: c)
+    }
 
     /// Downloads. One that failed while the way to SoundCloud was being found is tried once more in the new way.
     static func data(from url: URL) async throws -> (Data, URLResponse) {

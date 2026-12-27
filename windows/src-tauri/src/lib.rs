@@ -11,8 +11,10 @@
 mod access;
 mod discord;
 mod engine;
+mod lyrics;
 mod media;
 mod mini;
+mod notice;
 mod playdiag;
 mod rules;
 mod seen;
@@ -296,9 +298,10 @@ fn create_site_window(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// WebView2 flags for both windows. Must equal `additionalBrowserArgs` of the main window in
+/// WebView2 flags for all windows. HardwareMediaKeyHandling is off since 0.16.0: the media keys and the system's panel belong to
+/// SoundQuar (media.rs), also while SoundCloud's own player sounds in the page (app/src/lib/native/widget.ts). Must equal `additionalBrowserArgs` of the main window in
 /// tauri.conf.json (checked by the test below).
-pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling \
+pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,HardwareMediaKeyHandling \
 --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --autoplay-policy=no-user-gesture-required";
 
 /// The same flags for every window, plus the go-between's address when it is in use (access.rs).
@@ -410,9 +413,10 @@ pub fn run() {
         .manage(engine::NativeEngine::default())
         .manage(mini::MiniState::default())
         .manage(updater::PendingUpdate::default())
+        .manage(notice::Notice::default())
         // Updates (updater.rs): the address and the public key are in tauri.conf.json → plugins.updater
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![sq_post, site_call, set_close_to_tray, media_update, discord_update, discord_config, site_style, custom_css_read, custom_css_write, reveal_file, play_diag, api_log_set, engine::engine_load, engine::engine_crossfade, engine::engine_stay, engine::engine_play, engine::engine_pause, engine::engine_seek, engine::engine_volume, engine::engine_stop, mini_open, mini_close, mini_back, mini_config, site_eval, site_navigate, site_show, updater::update_check, updater::update_install, access::access_status, access::access_mode, access::access_restart])
+        .invoke_handler(tauri::generate_handler![sq_post, site_call, set_close_to_tray, media_update, discord_update, discord_config, site_style, custom_css_read, custom_css_write, reveal_file, play_diag, api_log_set, engine::engine_load, engine::engine_crossfade, engine::engine_stay, engine::engine_play, engine::engine_pause, engine::engine_seek, engine::engine_volume, engine::engine_equalizer, engine::engine_stop, mini_open, mini_close, mini_back, mini_config, site_eval, site_navigate, site_show, updater::update_check, updater::update_install, notice::update_notice, access::access_status, access::access_mode, access::access_restart, lyrics::lyrics_ask])
         .setup(|app| {
             access::start(app.handle());
             create_main_window(app.handle())?;

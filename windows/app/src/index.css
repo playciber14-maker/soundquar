@@ -54,3 +54,13 @@ input { user-select: text; }
 @keyframes sq-name-hide { 0% { opacity: 1; } 45%, 100% { opacity: 0; } }
 /* While a waveform or a line gives way to the next one (ui/flow/BarsWave.tsx), the canvas shows both and the page's own line hides. */
 [data-flow] > .sq-line { visibility: hidden; }
+
+/* The big "Сейчас играет" screen: what stands beside the sound (the question, the queue, words without seconds) comes softly. */
+.sq-now-side { animation: sq-now-side .22s ease-out; }
+@keyframes sq-now-side { from { opacity: 0; } }
+:root[data-effects="off"] .sq-now-side { animation: none; }
+@media (prefers-reduced-motion: reduce) { .sq-now-side { animation: none; } }
+/* Its volume, in the colour of the cover. */
+.sq-now-volume { appearance: none; height: 16px; background: transparent; }
+.sq-now-volume::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--full) var(--to), var(--color-line) var(--to)); }
+.sq-now-volume::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%; background: var(--full); }

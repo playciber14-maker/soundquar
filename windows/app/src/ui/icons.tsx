@@ -21,6 +21,9 @@ export const Heart = mk(<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19
 export const Shuffle = mk(<path d="M3 7h3.5a4 4 0 0 1 3.200 1.600l4.600 6.800A4 4 0 0 0 17.500 17H21m0 0l-3-3m3 3l-3 3M3 17h3.500A4 4 0 0 0 9.600 15.500M14.300 8.600A4 4 0 0 1 17.500 7H21m0 0l-3-3m3 3l-3 3" />);
 export const Volume = mk(<><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z" /><path d="M15.500 9a4 4 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11" /></>);
 export const VolumeOff = mk(<><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z" /><path d="M16 9.500l5 5M21 9.500l-5 5" /></>);
+export const Down = mk(<path d="M5 9l7 7 7-7" />);
+export const Up = mk(<path d="M5 15l7-7 7 7" />);
+export const Words = mk(<path d="M5 4.5h14a1.500 1.500 0 0 1 1.500 1.500v9a1.500 1.500 0 0 1-1.500 1.500h-7L7.500 20v-3.500H5A1.500 1.500 0 0 1 3.500 15V6A1.500 1.500 0 0 1 5 4.500zM8 9h8M8 12.500h5" />);
 export const Note = mk(<path d="M9 18V6l10-2v12M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3zm10-2a3 3 0 1 1-3-3 3 3 0 0 1 3 3z" />);
 export const Refresh = mk(<><path d="M20 12a8 8 0 1 1-2.4-5.7L20 8.5" /><path d="M20 4v4.500h-4.500" /></>);
 export const External = mk(<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />);
@@ -41,3 +44,6 @@ export const ListPlus = mk(<><path d="M4 6h16M4 11h11M4 16h7" /><path d="M17.500
 export const Lock = mk(<><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></>);
 export const Checked = mk(<><circle cx="12" cy="12" r="9" fill="currentColor" stroke="none" /><path d="M8 12.300l2.800 2.800L16 9.500" stroke="var(--color-on-accent)" strokeWidth={2} /></>);
 export const Unchecked = mk(<circle cx="12" cy="12" r="8.500" />);
+export const Sliders = mk(<><path d="M6 4v5M6 14v6M12 4v9M12 18v2M18 4v2M18 11v9" /><circle cx="6" cy="11.500" r="2.200" /><circle cx="12" cy="15.500" r="2.200" /><circle cx="18" cy="8.500" r="2.200" /></>);
+export const Pencil = mk(<path d="M4 20l1-4.500L16 4.500a1.800 1.800 0 0 1 2.600 0l.9.9a1.800 1.800 0 0 1 0 2.600L8.500 19zM14 6.500l3.500 3.500" />);
+export const Trash = mk(<><path d="M4.500 7h15M9.500 7V4.500h5V7M6.500 7l1 13h9l1-13" /><path d="M10.300 11v5.500M13.700 11v5.500" /></>);

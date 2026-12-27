@@ -24,9 +24,11 @@ pub struct Memory {
     /// the port in the windows' flags at the last start (0: none) and the process that had them
     pub last_port: u16,
     pub last_pid: u32,
+    /// a mark of the windows' other flags at the last start: an update may bring new ones
+    pub last_flags: u32,
 }
 impl Default for Memory {
-    fn default() -> Self { Memory { mode: Mode::Auto, way: None, opened: 0, port: 0, last_port: 0, last_pid: 0 } }
+    fn default() -> Self { Memory { mode: Mode::Auto, way: None, opened: 0, port: 0, last_port: 0, last_pid: 0, last_flags: 0 } }
 }
 
 impl Memory {
@@ -41,13 +43,14 @@ impl Memory {
                 "port" => m.port = v.parse().unwrap_or(0),
                 "last_port" => m.last_port = v.parse().unwrap_or(0),
                 "last_pid" => m.last_pid = v.parse().unwrap_or(0),
+                "last_flags" => m.last_flags = v.parse().unwrap_or(0),
                 _ => {}
             }
         }
         m
     }
     pub fn text(&self) -> String {
-        format!("mode={}\nway={}\nopened={}\nport={}\nlast_port={}\nlast_pid={}\n", self.mode.code(), self.way.map_or("", Way::code), self.opened, self.port, self.last_port, self.last_pid)
+        format!("mode={}\nway={}\nopened={}\nport={}\nlast_port={}\nlast_pid={}\nlast_flags={}\n", self.mode.code(), self.way.map_or("", Way::code), self.opened, self.port, self.last_port, self.last_pid, self.last_flags)
     }
     /// The way to start with; None: no help, everything as without this module. In "auto" a system proxy is left alone.
     pub fn start_with(&self, system_proxy: bool) -> Option<Way> {
@@ -76,7 +79,7 @@ mod tests {
 
     #[test]
     fn what_is_written_is_read_back() {
-        let m = Memory { mode: Mode::Always, way: Some(Way::Late), opened: 2, port: 50123, last_port: 50123, last_pid: 77 };
+        let m = Memory { mode: Mode::Always, way: Some(Way::Late), opened: 2, port: 50123, last_port: 50123, last_pid: 77, last_flags: 9 };
         assert_eq!(Memory::parse(&m.text()), m);
         assert_eq!(Memory::parse(&Memory::default().text()), Memory::default());
     }

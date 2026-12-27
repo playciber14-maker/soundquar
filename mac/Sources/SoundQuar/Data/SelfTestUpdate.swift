@@ -246,6 +246,7 @@ extension SelfTest {
         var on = true
         let c = UpdateController(current: v("0.9.0"), key: key.publicKey, fetch: { try answer() })
         c.isEnabled = { on }; c.saveEnabled = { on = $0 }
+        c.loadLater = { nil }; c.saveLater = { _ in }; c.loadTold = { nil }; c.saveTold = { _ in }
         func await_(_ f: @escaping @MainActor () async -> Void) {
             var done = false
             Task { @MainActor in await f(); done = true }
@@ -290,8 +291,65 @@ extension SelfTest {
         check(!on && c.offer == nil, "update controller: switching off hides the button")
         let unknown = UpdateController(current: nil, key: key.publicKey, fetch: { manifest(version: "9.9.9") })
         unknown.isEnabled = { true }
+        unknown.loadLater = { nil }
         await_ { await unknown.check(manual: false) }
         check(unknown.fetches == 0 && unknown.offer == nil, "update controller: unknown own version, no check")
+
+        // --- the card and the notification (0.16.0): a pretend clock, a pretend disk, a window that can be seen or not
+        var clock = t0, later: String?, told: String?, seen = true, tells: [String] = [], untells = 0
+        let r = UpdateController(current: v("0.9.0"), key: key.publicKey, fetch: { try answer() })
+        r.isEnabled = { true }; r.saveEnabled = { _ in }
+        r.clock = { clock }; r.isSeen = { seen }; r.tell = { tells.append($0.version.description) }; r.untell = { untells += 1 }
+        r.loadLater = { later }; r.saveLater = { later = $0 }; r.loadTold = { told }; r.saveTold = { told = $0 }
+        answer = { manifest(version: "0.9.0") }
+        await_ { await r.check(manual: false) }
+        check(!r.card && tells.isEmpty, "update card: nothing new, no card")
+        answer = { manifest(version: "0.9.1") }
+        await_ { await r.check(manual: false) }
+        check(r.card && tells.isEmpty, "update card: it comes with the new version; a window in sight needs no notification")
+        r.later()
+        check(!r.card && r.offer != nil && later != nil, "update card: 'later' puts it away, the button at the top stays")
+        clock += 23 * 3600
+        await_ { await r.check(manual: false) }
+        check(!r.card, "update card: 23 hours later it is still away")
+        let next = UpdateController(current: v("0.9.0"), key: key.publicKey, fetch: { try answer() })     // the app was started again
+        next.clock = { clock }; next.loadLater = { later }; next.saveLater = { later = $0 }; next.loadTold = { told }; next.saveTold = { told = $0 }
+        await_ { await next.check(manual: false) }
+        check(!next.card && next.offer != nil, "update card: a restart does not bring it back early")
+        clock += 3600 + 1
+        await_ { await r.check(manual: false) }
+        check(r.card, "update card: a day later it is back")
+        r.later()
+        answer = { manifest(version: "0.9.2") }
+        await_ { await r.check(manual: false) }
+        check(r.card, "update card: a newer version does not wait for the day to pass")
+        seen = false
+        r.later()
+        await_ { await r.check(manual: false) }
+        check(tells.isEmpty, "update notice: a version put off is not told about")
+        r.showCard()
+        check(r.card && later == nil && tells == ["0.9.2"] && told == "0.9.2", "update notice: a hidden window, so the system tells (\(tells))")
+        await_ { await r.check(manual: false) }
+        await_ { await r.check(manual: false) }
+        check(tells == ["0.9.2"], "update notice: once for each version")
+        answer = { manifest(version: "0.9.3") }
+        await_ { await r.check(manual: false) }
+        check(tells == ["0.9.2", "0.9.3"], "update notice: the next version is told about again")
+        let u = untells
+        r.setEnabled(false)
+        check(!r.card && r.offer == nil && untells == u + 1, "update card: 'check for updates' off takes everything away")
+        // a day passes while the app runs: nobody asks GitHub, the card comes by itself
+        let soon = UpdateController(current: v("0.9.0"), key: key.publicKey, fetch: { manifest(version: "0.9.1") })
+        var disk: String? = UpdateLater(v("0.9.1"), now: Date().addingTimeInterval(1 - UpdateLater.pause)).json
+        soon.loadLater = { disk }; soon.saveLater = { disk = $0 }; soon.loadTold = { nil }; soon.saveTold = { _ in }
+        await_ { await soon.check(manual: false) }
+        check(!soon.card, "update card: put off for one more second")
+        pump(4) { soon.card }
+        check(soon.card && soon.fetches == 1, "update card: then it comes by itself")
+        let off = UpdateLater(v("1.2.0"), now: t0)
+        check(off.left(for: v("1.2.0"), now: t0.addingTimeInterval(-7200)) == nil, "update card: a clock set back does not hide it for longer")
+        check(UpdateLater(json: off.json) == off && UpdateLater(json: "{}") == nil && UpdateLater(json: nil) == nil, "update card: what is kept on the disk")
+        check(UpdateCard.news("Что нового в 1.0:\n• Раз\n• Два\n") == "• Раз\n• Два" && UpdateCard.news("Одна строка") == "Одна строка" && UpdateCard.news(" \n") == "", "update card: its own heading instead of the one in the notes")
     }
 }
 

@@ -134,15 +134,20 @@ fn decide(doors: Arc<Doors>, file: Option<PathBuf>, system_proxy: bool) -> Acces
         m.port = r.port();
     }
     let now_port = relay.as_ref().map_or(0, Relay::port);
-    let flags_changed = now_port != m.last_port;
+    let flags = mark(crate::BROWSER_ARGS);
+    let flags_changed = now_port != m.last_port || flags != m.last_flags;
     if flags_changed { wait_for_browser(m.last_pid, Duration::from_secs(8)); }
     m.last_port = now_port;
     m.last_pid = std::process::id();
+    m.last_flags = flags;
     save(file.as_ref(), &m);
     let restarted = std::env::var_os(RESTARTED).is_some();
     let state = first_state(m.mode, system_proxy, wanted.is_some(), relay.is_some());
     Access { memory: Mutex::new(m), file, relay, doors, system_proxy, flags_changed, restarted, looking: AtomicBool::new(false), now: Mutex::new((state, true)) }
 }
+
+/// A short mark of the windows' flags: another one after an update means that they have changed.
+fn mark(flags: &str) -> u32 { flags.bytes().fold(2_166_136_261, |h, b| (h ^ b as u32).wrapping_mul(16_777_619)) }
 
 /// After the windows are made: looks in the background how SoundCloud opens from this network.
 pub fn watch<R: Runtime>(app: &AppHandle<R>) {
@@ -284,6 +289,21 @@ mod tests {
         assert_eq!(first_state(Mode::Auto, false, false, false), "checking");
         assert_eq!(first_state(Mode::Always, true, true, true), "checking");
         assert_eq!(first_state(Mode::Auto, false, true, false), "failed", "wanted, but the go-between did not start: no restart in a circle");
+    }
+    /// The first start after an update with other flags must wait for the browser of the old version, the next one must not.
+    #[test]
+    fn new_flags_are_noticed_once() {
+        let dir = std::env::temp_dir().join(format!("sq-flags-{}", std::process::id()));
+        let file = dir.join("access.txt");
+        let start = || decide(Arc::new(Doors::real()), Some(file.clone()), false).flags_changed;
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&file, "mode=auto\nway=\nopened=0\nport=0\nlast_port=0\nlast_pid=4\n").unwrap();        // as 0.15.0 left it
+        assert_eq!((start(), start()), (true, false));
+        let kept = Memory::parse(&std::fs::read_to_string(&file).unwrap());
+        assert_eq!(kept.last_flags, mark(crate::BROWSER_ARGS));
+        std::fs::write(&file, Memory { last_flags: mark("--other"), ..kept }.text()).unwrap();
+        assert_eq!((start(), start()), (true, false));
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn when_a_restart_is_needed() {

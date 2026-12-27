@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use crate::eq::{Filter, Setting};
 
 pub trait Sink: Send {
     /// Sample rate of the output (stereo, interleaved f32).
@@ -21,6 +22,8 @@ pub trait Sink: Send {
     fn set_gain_ramp(&mut self, from: f32, to: f32, seconds: f64);
     /// The gain now (where a ramp has got to).
     fn gain(&self) -> f32;
+    /// The equalizer: it works on the sound before the volume and the fades. A change is heard at once, without a click.
+    fn set_equalizer(&mut self, setting: &Setting);
 }
 
 /// A fade: `done` of `total` frames played. `total` 0 means the steady gain `to`.
@@ -40,6 +43,7 @@ impl Ramp {
 struct Inner {
     q: VecDeque<f32>,
     ramp: Ramp,
+    eq: Filter,
 }
 
 struct Shared {
@@ -64,7 +68,7 @@ pub struct RingPuller {
 
 impl RingSink {
     pub fn new(rate: u32) -> (RingSink, RingPuller) {
-        let s = Arc::new(Shared { q: Mutex::new(Inner { q: VecDeque::new(), ramp: Ramp::STEADY }), played: AtomicU64::new(0), paused: AtomicBool::new(false), volume: AtomicU32::new(1.0f32.to_bits()), rate });
+        let s = Arc::new(Shared { q: Mutex::new(Inner { q: VecDeque::new(), ramp: Ramp::STEADY, eq: Filter::new(rate) }), played: AtomicU64::new(0), paused: AtomicBool::new(false), volume: AtomicU32::new(1.0f32.to_bits()), rate });
         (RingSink { s: s.clone() }, RingPuller { s })
     }
 }
@@ -78,14 +82,15 @@ impl RingPuller {
         }
         let vol = f32::from_bits(self.s.volume.load(Ordering::Relaxed));
         let mut g = match self.s.q.lock() { Ok(q) => q, Err(_) => { out.fill(0.0); return 0; } };
+        let g = &mut *g;
         let n = out.len().min(g.q.len()) / 2 * 2;
-        let mut i = 0;
-        while i < n {
+        for x in &mut out[..n] { *x = g.q.pop_front().unwrap_or(0.0); }
+        g.eq.process(&mut out[..n]);
+        for f in out[..n].chunks_exact_mut(2) {
             let gain = vol * g.ramp.gain();
-            out[i] = g.q.pop_front().unwrap_or(0.0) * gain;
-            out[i + 1] = g.q.pop_front().unwrap_or(0.0) * gain;
+            f[0] *= gain;
+            f[1] *= gain;
             if g.ramp.total > 0 && g.ramp.done < g.ramp.total { g.ramp.done += 1; }
-            i += 2;
         }
         out[n..].fill(0.0);
         self.s.played.fetch_add((n / 2) as u64, Ordering::Relaxed);
@@ -147,6 +152,7 @@ impl Sink for RingSink {
     fn flush(&mut self) {
         if let Ok(mut g) = self.s.q.lock() {
             g.q.clear();
+            g.eq.forget();
             self.s.played.store(0, Ordering::Relaxed);
         }
     }
@@ -158,6 +164,9 @@ impl Sink for RingSink {
         if let Ok(mut g) = self.s.q.lock() { g.ramp = Ramp { from, to, total, done: 0 }; }
     }
     fn gain(&self) -> f32 { self.s.q.lock().map(|g| g.ramp.gain()).unwrap_or(1.0) }
+    fn set_equalizer(&mut self, setting: &Setting) {
+        if let Ok(mut g) = self.s.q.lock() { g.eq.set(setting); }
+    }
 }
 
 #[cfg(feature = "output")]
@@ -215,6 +224,7 @@ mod device {
         fn set_volume(&mut self, v: f32) { self.ring.set_volume(v) }
         fn set_gain_ramp(&mut self, from: f32, to: f32, seconds: f64) { self.ring.set_gain_ramp(from, to, seconds) }
         fn gain(&self) -> f32 { self.ring.gain() }
+        fn set_equalizer(&mut self, s: &Setting) { self.ring.set_equalizer(s) }
     }
 
     struct Opened {

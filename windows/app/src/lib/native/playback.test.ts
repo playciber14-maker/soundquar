@@ -228,11 +228,11 @@ describe('when something breaks', () => {
     expect(r.eng.loads[0].url).toContain('/2/');
     expect(r.last().title).toBe('Track 2');
   });
-  test('closed and other-format tracks are skipped at once, without asking again', async () => {
+  test('closed and empty tracks are skipped at once, without asking again', async () => {
     for (const [setup, why] of [
       [(a: FakeApi) => { a.failures['/tracks/1'] = [httpError(404)]; }, 'трек удалён'],
       [(a: FakeApi) => { a.failures['/tracks/1'] = [httpError(403)]; }, 'трек закрыт или недоступен в твоей стране'],
-      [(a: FakeApi) => { a.presets = [{ preset: 'mp3_1_0', protocol: 'progressive', mime: 'audio/mpeg' }]; }, 'этот формат звука не поддерживается'],
+      [(a: FakeApi) => { a.presets = []; }, 'у трека нет звука'],
     ] as const) {
       const r = rig();
       setup(r.api);

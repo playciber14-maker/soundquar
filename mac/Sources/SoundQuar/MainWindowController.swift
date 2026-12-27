@@ -11,7 +11,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     let themes = ThemeManager()
     let navigation = NavigationModel()
     let mini = MiniPlayer()
+    let now = NowScreen()
     let updates = UpdateController()
+    private let updateNotice = UpdateNotice()
     let access: SiteAccess
     /// How the last load of the site's page ended (nil: still loading, or never asked for).
     private var siteOpened: Bool?
@@ -30,7 +32,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     let ambience = Ambience()
     let pulse = PulseClock()
     private var popups: [NSWindow] = []
-    private var pageWatch: AnyCancellable?
+    private var pageWatch: AnyCancellable?, nowWatch: AnyCancellable?
 
     /// `access`: the live check hands in its own (Access/AccessLive.swift).
     init(access: SiteAccess? = nil) {
@@ -64,7 +66,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         nowPlaying.onLikeChanged = { [weak self] t, on in self?.library.noteLike(t, on: on) }
         nowPlaying.siteVisible = { [weak self] in
             guard let self else { return false }
-            return self.navigation.page == .web && self.window.isVisible && !self.mini.cardOpen
+            return self.navigation.page == .web && self.window.isVisible && !self.mini.cardOpen && !self.now.isShown
         }
         navigation.onPlayLink = { [weak self] url in self?.nowPlaying.playLink(url) }
         navigation.attach(webView)
@@ -72,7 +74,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         api.attach(to: webView)
         nowPlaying.trackActions.playlists = PlaylistBook(api: api, library: library, page: playlist, player: nowPlaying)
         window.contentView = NSHostingView(rootView: RootView(
-            nav: navigation, theme: themes, webView: webView, api: api, library: library, catalog: catalog, home: home, playlist: playlist, player: nowPlaying, presence: nowPlaying.presence, mini: mini, updates: updates, access: self.access,
+            nav: navigation, theme: themes, webView: webView, api: api, library: library, catalog: catalog, home: home, playlist: playlist, player: nowPlaying, presence: nowPlaying.presence, mini: mini, now: now, under: now.under, updates: updates, access: self.access,
             motion: motion, ambience: ambience, pulse: pulse,
             onDiscordChange: { (NSApp.delegate as? AppDelegate)?.applyDiscordSettings() },
             onDebugChange: { [weak self] in
@@ -89,9 +91,24 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.backgroundColor = NSColor(hex: SQDesign.tokens.sidebarBottom)
         webView.underPageBackgroundColor = NSColor(hex: SQDesign.tokens.contentBottom)
         // The site ignores the mouse while a native page covers it (no stray tooltips or cursors).
-        pageWatch = navigation.$page.combineLatest(mini.$cardOpen).sink { [weak self] page, card in self?.webView.passive = page != .web || card }
+        pageWatch = navigation.$page.combineLatest(mini.$cardOpen, now.$phase).sink { [weak self] page, card, big in self?.webView.passive = page != .web || card || big != .closed }
+        now.attach(player: nowPlaying, mini: mini, window: window, waveform: { [weak self] url in await self?.waveformURL(for: url) })
+        // a page the user goes to (menu, a link) must be seen
+        nowWatch = navigation.$page.dropFirst().removeDuplicates().sink { [weak self] _ in self?.now.close() }
         updates.isPlaying = { [weak self] in self?.nowPlaying.state.playing ?? false }
         updates.stopPlayback = { [weak self] in self?.nowPlaying.send(.pause) }
+        updates.isSeen = { [weak self] in
+            guard let w = self?.window else { return true }
+            return !NSApp.isHidden && w.isVisible && !w.isMiniaturized && w.occlusionState.contains(.visible)
+        }
+        updates.tell = { [weak self] in self?.updateNotice.post($0) }
+        updates.untell = { [weak self] in self?.updateNotice.withdraw() }
+        updateNotice.needed = { [weak self] in self.map { !$0.updates.isSeen() } ?? false }
+        updateNotice.opened = { [weak self] in
+            guard let self else { return }
+            show(); now.close(); if mini.cardOpen { mini.toggleCard() }
+            updates.showCard()
+        }
         mini.showMain = { [weak self] in self?.show() }
         mini.snapshot = { [weak self] done in
             guard let self, let view = self.window.contentView else { done(nil); return }
@@ -119,6 +136,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private func themeChanged() {
         window.backgroundColor = NSColor(hex: SQDesign.tokens.sidebarBottom)
         webView.underPageBackgroundColor = NSColor(hex: SQDesign.tokens.contentBottom)
+        now.themeChanged()
         installScripts()                       // future page loads
         evaluate(themes.liveUpdateJS())        // the page that is open right now
     }

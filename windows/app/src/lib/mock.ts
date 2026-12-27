@@ -29,9 +29,16 @@ export function mockTransport(opts: { playing?: boolean; position?: number; like
   const names = ['Glass Rain', 'Low Tide', 'Paper Moons', 'Velvet Static', 'Night Bus', 'Copper Sky', 'Slow Orbit', 'Neon Fog', 'Quiet Engine', 'Salt Lines'];
   const waiting = Math.max(0, Number(new URLSearchParams(typeof location === 'undefined' ? '' : location.search).get('queue') ?? 12) || 0);
   let serial = 0;
+  const past: QueueEntry<Track>[] = [];
   const entry = (t: Track, source: QueueEntry<Track>['source'], queued = false): QueueEntry<Track> => ({ key: ++serial, track: t, source, queued });
+  // ?long: a mix of an hour and a half; ?piece: SoundCloud plays only 30 seconds; ?name=: another title
+  const asked = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
+  if (asked.has('long')) s.duration = 5400;
+  if (asked.has('piece')) s.duration = 30;
+  if (asked.has('name')) s.title = asked.get('name') ?? '';
+  const pretend: Partial<Track> = { title: s.title, durationMs: s.duration * 1000, ...(asked.has('piece') ? { fullMs: 217_000 } : {}) };
   const q: QueueSnapshot = {
-    current: entry(fake(1, tracks[0].title, tracks[0].artist, tracks[0].duration), 'list'),
+    current: entry({ ...fake(1, tracks[0].title, tracks[0].artist, tracks[0].duration), permalinkUrl: s.url, ...pretend }, 'list'),
     upcoming: [
       entry(fake(9001, 'Added By Hand', 'Someone Else', 201), 'other', true),
       ...Array.from({ length: Math.max(0, waiting - 4) }, (_, i) => entry(fake(i + 2, `${names[i % names.length]}${i >= names.length ? ` ${Math.floor(i / names.length) + 1}` : ''}`, 'Example Artist', 150 + (i * 37) % 120), 'list')),
@@ -57,13 +64,17 @@ export function mockTransport(opts: { playing?: boolean; position?: number; like
   const take = (i: number) => {
     const e = q.upcoming[i];
     if (!e) return;
+    if (q.current) past.push(q.current);
     q.current = e; q.upcoming = q.upcoming.slice(i + 1);
+    shows(e);
+  };
+  const shows = (e: QueueEntry<Track>) => {
     change({ title: e.track.title, artist: e.track.artist, artwork: e.track.artworkUrl ?? '', duration: e.track.durationMs / 1000, url: e.track.permalinkUrl ?? '', playing: true });
     emitQueue();
     tellNext();
   };
   setTimeout(() => { emitQueue(); tellNext(); }, 60);
-  const timer = setInterval(() => { if (s.playing) { s.position = Math.min(s.duration, s.position + 1); emit(); } }, 1000);
+  const timer = setInterval(() => { if (s.playing) { s.position = Math.min(s.duration, s.position + 0.5); emit(); } }, 500);     // as often as the own player reports
   setTimeout(emit, 50);
   void timer;
   return {
@@ -74,6 +85,7 @@ export function mockTransport(opts: { playing?: boolean; position?: number; like
         if (c === 'play') { s.playing = true; mixing(true); }
         if (c === 'pause') { s.playing = false; mixing(false); }
         if (c === 'next' && q.upcoming.length && q.current?.track.title === s.title) take(0);
+        else if (c === 'previous' && past.length && q.current) { q.upcoming.unshift(q.current); q.current = past.pop()!; shows(q.current); }
         else if (c === 'next' || c === 'previous') {
           idx = (idx + (c === 'next' ? 1 : tracks.length - 1)) % tracks.length;
           change({ ...tracks[idx], url: `https://soundcloud.com/example/${idx ? 'glass-rain' : 'night-drive'}`, artwork: art(idx + 1) ?? '' });
@@ -109,7 +121,7 @@ export function mockTransport(opts: { playing?: boolean; position?: number; like
       if (name === 'toggleLike') s.liked = !s.liked;
       if (name === 'setShuffle') s.shuffle = !!args?.[0];
       if (name === 'seekTo') { mixed = { elapsed: mix, at: 0, runs: false }; tell({ kind: 'ended' }); }
-      if (name === 'seekTo') s.position = Math.round(Number(args?.[0]) * s.duration);
+      if (name === 'seekTo') s.position = Number(args?.[0]) * s.duration;
       emit();
     },
     onMessage(cb) { cbs.add(cb); return () => { cbs.delete(cb); }; },

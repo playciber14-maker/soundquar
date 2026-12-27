@@ -3,6 +3,7 @@
 //! the other engine, makes it the active one, and, as soon as it really makes sound, fades the old one out over the same time
 //! and stops it. The fade runs in the sound buffers (counted in played frames), not on timers, so it cannot stutter or drift.
 use crate::engine::{Engine, Event, Fader, Status};
+use crate::eq::Setting;
 use crate::fetch::Fetcher;
 use crate::retry::RetryPolicy;
 use crate::sink::Sink;
@@ -53,12 +54,13 @@ pub struct Duo {
     make_sink: SinkFactory,
     slots: [Option<Engine>; 2],
     volume: f32,
+    equalizer: Setting,
 }
 
 impl Duo {
     pub fn new(fetcher: Arc<dyn Fetcher>, policy: RetryPolicy, make_sink: SinkFactory, on_event: impl Fn(Event) + Send + Sync + 'static) -> Duo {
         let shared = Arc::new(Shared { active: AtomicUsize::new(0), last: [Mutex::new(None), Mutex::new(None)], pending: Mutex::new(None), on_event: Box::new(on_event) });
-        Duo { shared, fetcher, policy, make_sink, slots: [None, None], volume: 1.0 }
+        Duo { shared, fetcher, policy, make_sink, slots: [None, None], volume: 1.0, equalizer: Setting::FLAT }
     }
 
     fn ensure(&mut self, slot: usize) -> Result<(), String> {
@@ -67,6 +69,7 @@ impl Duo {
         let shared = self.shared.clone();
         let engine = Engine::new(self.fetcher.clone(), sink, self.policy.clone(), move |e| shared.from_slot(slot, e));
         engine.set_volume(self.volume);
+        engine.set_equalizer(self.equalizer);
         self.slots[slot] = Some(engine);
         Ok(())
     }
@@ -126,6 +129,11 @@ impl Duo {
     pub fn set_volume(&mut self, v: f32) {
         self.volume = v;
         for e in self.slots.iter().flatten() { e.set_volume(v); }
+    }
+    /// Both engines: a track that is fading out keeps the same sound as the one that comes.
+    pub fn set_equalizer(&mut self, s: Setting) {
+        self.equalizer = s;
+        for e in self.slots.iter().flatten() { e.set_equalizer(s); }
     }
     pub fn stop(&self) {
         self.clear_pending();

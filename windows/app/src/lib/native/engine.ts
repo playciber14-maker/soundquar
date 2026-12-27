@@ -12,6 +12,8 @@ export interface EnginePort {
   crossfade(url: string, seconds: number): Promise<void>;
   /** The next track of a crossfade is not wanted after all: the current one plays on. False: the next one is already heard, nothing changed. */
   stay(): Promise<boolean>;
+  /** The track of this address will be needed soon (only SoundCloud's embedded player has something to get ready, widget.ts). */
+  prepare?(url: string): void;
   play(): Promise<void>;
   pause(): Promise<void>;
   seek(seconds: number): Promise<void>;

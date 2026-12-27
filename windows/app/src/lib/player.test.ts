@@ -22,6 +22,8 @@ describe('state', () => {
     expect(sameExceptPosition(a, { ...a, position: 50 })).toBe(true);
     expect(sameExceptPosition(a, { ...a, playing: true })).toBe(false);
     expect(sameExceptPosition(a, { ...a, liked: true })).toBe(false);
+    expect(sameExceptPosition(a, { ...a, asIs: true })).toBe(false);       // the equalizer's panel says so
+    expect(sameExceptPosition(a, { ...a, asIs: false })).toBe(true);
   });
 });
 

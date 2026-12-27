@@ -138,10 +138,29 @@ export async function updateCheck(): Promise<{ version: string; notes: string } 
   return invoke<{ version: string; notes: string } | null>('update_check');
 }
 /** Downloads the offered update, checks its signature, starts the installer; the app then quits. Rejects with a code. */
+/** The ten sliders for the player's sound (engine.rs); null: as it is recorded. */
+export async function engineEqualizer(gains: number[] | null): Promise<void> {
+  if (!inTauri()) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('engine_equalizer', { gains });
+}
+/** The system's notification about a new version (notice.rs); null takes it away. */
+export async function updateNotice(version: string | null): Promise<void> {
+  if (!inTauri()) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('update_notice', { version });
+}
 export async function updateInstall(): Promise<void> {
   if (!inTauri()) throw 'no_update';
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('update_install');
+}
+
+/** One question to the open base of song words (src-tauri/src/lyrics.rs). Rejects when it cannot be reached. */
+export async function lyricsAsk(path: 'get' | 'search', query: [string, string][]): Promise<{ status: number; body: string; retryAfter: string | null }> {
+  if (!inTauri()) throw new Error('no app');
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke('lyrics_ask', { path, query });
 }
 
 // ---- access to SoundCloud (src-tauri/src/access.rs, lib/access.ts) ----------------------------------

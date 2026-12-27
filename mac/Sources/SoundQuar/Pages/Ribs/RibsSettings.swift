@@ -205,7 +205,7 @@ extension SettingsPage {
 
     @ViewBuilder private var updatesRows: some View {
         row("Проверять обновления",
-            "При запуске и раз в 6 часов SoundQuar смотрит на GitHub, вышла ли новая версия. Тогда вверху окна появится кнопка «Доступно обновление». Ставится только по нажатию и только с проверенной подписью. О тебе ничего не отправляется.") {
+            "При запуске и раз в 6 часов SoundQuar смотрит на GitHub, вышла ли новая версия. Тогда в окне появится карточка, а если окна не видно, придёт уведомление. Ставится только по нажатию и только с проверенной подписью. О тебе ничего не отправляется.") {
             bone("Проверять обновления", $updateChecks).onChange(of: updateChecks) { _, v in updates.setEnabled(v) }
         }
         row("Версия \(updates.current?.description ?? "неизвестна")",
@@ -223,6 +223,14 @@ extension SettingsPage {
             Text(SiteAccess.Report.about).font(.fira(15.5)).foregroundStyle(Palette.textSecondary)
         }
         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 520, alignment: .leading).padding(.bottom, 24)
+        EqualizerWatch(eq: eq) {
+            row("Эквалайзер", EqualizerWatch<EmptyView>.detail(eq)) {
+                HStack(spacing: 6) {
+                    plainButton("Открыть", action: openEqualizer)
+                    bone("Включить эквалайзер", Binding(get: { eq.settings.on }, set: { v in eq.change { $0.on = v } }))
+                }
+            }
+        }
         row("Продолжать после конца списка", "Когда список закончился, приложение ставит похожие треки (как это делает сайт). Если выключить, музыка остановится на последнем треке.") {
             bone("Продолжать после конца списка", $continueAfterList).onChange(of: continueAfterList) { _, v in Prefs.continueAfterList = v }
         }

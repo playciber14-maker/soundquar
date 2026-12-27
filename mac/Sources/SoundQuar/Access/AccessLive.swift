@@ -26,6 +26,13 @@ enum AccessLive {
             case "open": await openNetwork()
             case "hang": await hanging(after: 0.5)
             case "hang2": await hanging(after: 5.5)
+            case "equalizer": await equalizer(helped: false)
+            case "equalizer2": await equalizer(helped: true)
+            case "widget": await widget()
+            case "widget2": await widgetHelped()
+            case "widgetqueue": await widgetQueue()
+            case "widgethole": await widgetHole()
+            case "widgetkeys": await widgetKeys()
             default: check(false, "unknown part \(part)")
             }
             over = true
@@ -333,6 +340,283 @@ enum AccessLive {
         check(["hlsaac_160k", "hlsaac_96k"].allSatisfy { played[$0] != nil } && played.keys.contains { $0.hasPrefix("progressive") }, "kinds of streams played: \(played.keys.sorted().joined(separator: ", "))")
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         check(g.connections < 60, "connections left: \(g.connections)")
+    }
+
+    /// Real public tracks through the equalizer: does the stream become a file, do its frames lie where the file says, does it
+    /// play, jump and end. `helped`: through the go-between, as in a closed network.
+    private static func equalizer(helped: Bool) async {
+        let w: WKWebView, api = SCApi()
+        var g: GoBetween?
+        if helped {
+            guard let one = GoBetween(AccessWorld.real(.either, closed), way: .both) else { check(false, "no door"); return }
+            one.warmUp(); g = one
+            w = window(one.port); Net.use(port: one.port)
+        } else {
+            let c = WKWebViewConfiguration()
+            c.websiteDataStore = .nonPersistent()
+            c.applicationNameForUserAgent = "Version/18.0 Safari/605.1.15"
+            if let s = SCApi.makeScript() { c.userContentController.addUserScript(s) }
+            w = WKWebView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700), configuration: c)
+        }
+        defer { _ = g }
+        api.attach(to: w)
+        check(await open(w, "/discover", limit: 15) != nil, "the site opened")
+        var list: [[String: Any]] = []
+        for q in ["ambient%20mix&limit=30&filter.duration=epic", "piano&limit=30", "2011%20remix&limit=30", "podcast&limit=30", "demo%20tape&limit=30"] { list += (try? await api.get("/search/tracks?q=" + q) as? [String: Any])?["collection"] as? [[String: Any]] ?? [] }
+        check(!list.isEmpty, "search: \(list.count) tracks")
+        // what the player would take, by kind: a few of each, long ones too
+        var taken: [String: Int] = [:], looked = 0
+        for track in list where looked < 14 {
+            guard let one = try? StreamPick.choose(StreamPick.transcodings(of: track)) else { continue }
+            let ms = (track["duration"] as? NSNumber)?.doubleValue ?? 0, kind = "\(one.proto) \(one.preset)\(one.snipped ? " preview" : "")\(ms > 3_000_000 ? " long" : "")"
+            guard taken[kind, default: 0] < 3, let r = try? await api.get(StreamPick.requestURL(one, authorization: track["track_authorization"] as? String)) as? [String: Any],
+                  let url = (r["url"] as? String).flatMap(URL.init(string:)), Doors.isOurs(url.host ?? "") else { continue }
+            taken[kind, default: 0] += 1; looked += 1
+            if one.proto == "hls" { await places(url, kind) }
+            let sound = EqualizerSound(), p = NativePlayer(), t = Date()
+            sound.set(Equalizer.ready[1].gains)
+            p.equalizer = sound; p.equalizerOn = { true }
+            p.setVolume(0)
+            p.load { url }
+            await until(20) { p.position > 0.2 || p.status.isOver }
+            let started = Date().timeIntervalSince(t)
+            await until(5) { p.position > 2 || p.status.isOver }
+            check(p.position > 2 && p.equalized && abs(p.duration - (one.snipped ? 30 : ms / 1000)) < 1.5, "\(kind): sound after \(String(format: "%.2f", started)) s, \(Int(p.duration)) of \(Int(ms / 1000)) s, equalized \(p.equalized) (\(p.status))")
+            let to = p.duration * 0.7, t2 = Date()
+            p.seek(to: to)
+            await until(15) { p.position > to + 0.2 || p.status.isOver }
+            check(p.position > to && p.position < to + 6, "\(kind): jumps to \(Int(to)) s, goes on after \(time(t2))")
+            p.seek(to: p.duration - 1.5)
+            await until(12) { p.status.isOver }
+            check(p.status == .ended, "\(kind): ends (\(p.status))")
+            p.stop()
+        }
+        check(taken.keys.contains { $0.hasPrefix("hls") }, "kinds: \(taken.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        check(OneFile.shared.connections == 0, "connections left: \(OneFile.shared.connections)")
+    }
+
+    // MARK: SoundCloud's own player (tracks with encrypted formats only)
+
+    /// An ordinary window of the site, for the lists and the addresses; `ordinary` and `locked` tracks from a search.
+    private static func shelf() async -> (api: SCApi, window: WKWebView, ordinary: [Track], locked: [Track])? {
+        let c = WKWebViewConfiguration(), api = SCApi()
+        c.websiteDataStore = .nonPersistent()
+        c.applicationNameForUserAgent = "Version/18.0 Safari/605.1.15"
+        if let s = SCApi.makeScript() { c.userContentController.addUserScript(s) }
+        let w = WKWebView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700), configuration: c)
+        api.attach(to: w)
+        guard await open(w, "/discover", limit: 15) != nil else { check(false, "the site opened"); return nil }
+        let raw = (try? await api.get("/search/tracks?q=skepta&limit=60") as? [String: Any])?["collection"] as? [[String: Any]] ?? []
+        let all = raw.compactMap(Track.init(json:)).filter { !$0.isPiece && $0.durationMs > 60_000 && $0.durationMs < 600_000 }
+        let locked = all.filter { $0.locked == true }, ordinary = all.filter { $0.locked == nil }
+        check(locked.count > 3 && ordinary.count > 3, "search: \(locked.count) protected tracks, \(ordinary.count) ordinary ones")
+        return locked.count > 3 && ordinary.count > 3 ? (api, w, ordinary, locked) : nil
+    }
+
+    /// Between the app and the embedded player: remembers what both said, to be shown when a check fails.
+    private final class Spy: WidgetTrack {
+        static var log: [String] = [], began = Date()
+        static func note(_ s: String) { log.append(String(format: "%6.2f %@", Date().timeIntervalSince(began), s)) }
+        var onEvent: ((WidgetEvent) -> Void)?
+        let real: WidgetTrack
+        init(_ id: Int) {
+            real = WidgetPage.shared.open(id)
+            Self.note("open")
+            real.onEvent = { [weak self] e in Self.note("     \(e)"); self?.onEvent?(e) }
+        }
+        func play() { Self.note("play"); real.play() }
+        func pause() { Self.note("pause"); real.pause() }
+        func seek(to s: Double) { Self.note("seek \(s)"); real.seek(to: s) }
+        func setVolume(_ v: Double) { Self.note("volume \(v)"); real.setVolume(v) }
+        func ask() { Self.note("ask"); real.ask() }
+        func close() { Self.note("close"); real.close() }
+    }
+
+    private static func widget() async {
+        guard let s = await shelf() else { return }
+        let resolver = StreamResolver(api: s.api), web = { WidgetPage.shared.web }
+        defer { _ = s.window }
+        for (i, track) in s.locked.prefix(3).enumerated() {
+            let p = NativePlayer(), t = Date(), sound = EqualizerSound(), badBefore = bad
+            Spy.log = []; Spy.began = Date()
+            p.widgets = { Spy($0) }
+            defer { if bad > badBefore { print("     " + Spy.log.joined(separator: "\n     ")) } }
+            p.equalizer = sound; p.equalizerOn = { true }
+            p.setVolume(0)
+            p.load(startAt: i == 0 ? 0 : 30) { try await resolver.streamURL(trackId: track.id) }
+            await until(20) { p.status == .playing || p.status.isOver }
+            check(p.status == .playing && p.embedded && p.beyondEqualizer, "track \(i + 1): sound after \(time(t)) (\(p.status))")
+            guard p.status == .playing else { p.stop(); continue }
+            check(abs(p.duration - track.durationMs / 1000) < 1.5 && (i == 0 || p.position > 29.9 && p.position < 33), "track \(i + 1): \(Int(p.duration)) of \(Int(track.durationMs / 1000)) s, from \(Int(p.position)) s")
+            check(web()?.window?.isVisible == false, "track \(i + 1): nobody sees the player")
+            let a = p.position, t1 = Date()
+            await until(6) { p.position > a + 4 }
+            check(abs(p.position - a - Date().timeIntervalSince(t1)) < 0.8, "track \(i + 1): keeps time")
+            p.pause()
+            let b = p.position
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            check(p.status == .paused && p.position == b && !p.isRunning, "track \(i + 1): paused")
+            p.play()
+            await until(4) { p.position > b + 0.8 }
+            check(p.status == .playing && p.position > b + 0.5 && p.position < b + 3, "track \(i + 1): goes on")
+            let to = p.duration * 0.6, t2 = Date()
+            p.seek(to: to)
+            await until(12) { p.isRunning && p.status == .playing && p.position > to + 1.5 }
+            check(p.position > to && p.position < to + 4, "track \(i + 1): jumps to \(Int(to)) s, goes on after \(time(t2))")
+            p.seek(to: p.duration - 4)
+            await until(3) { p.position > p.duration - 3 }
+            let t3 = Date(), left = p.duration - p.position
+            await until(12) { p.status.isOver }
+            check(p.status == .ended && Date().timeIntervalSince(t3) < left + 1.2, "track \(i + 1): ends in time (\(p.status), \(String(format: "%.1f", left)) s left, \(time(t3)))")
+            guard i == 0 else { p.stop(); continue }
+            p.play()
+            await until(8) { p.position > 1.5 && p.position < 8 }
+            check(p.status == .playing && p.position > 1 && p.position < 8, "track 1: plays again from the start (\(p.status), \(p.position))")
+            p.stop()
+        }
+        // what it does with a track that is not there
+        let p = NativePlayer(), t = Date()
+        p.setVolume(0)
+        p.load { WidgetAddress.url(99_999_999_999) }
+        await until(20) { p.status.isOver }
+        check(p.status == .failed("трек защищён, SoundCloud не дал его сыграть"), "a track that is not there: \(p.status) after \(time(t))")
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        check(WidgetPage.shared.count == 0, "players left: \(WidgetPage.shared.count)")
+    }
+
+    /// The same in a closed network: the embedded player's own hosts are closed too.
+    private static func widgetHelped() async {
+        let hosts = closed + ["w.soundcloud.com", "widget.sndcdn.com", "api-widget.soundcloud.com"]
+        for way in [Way.none, .both] {
+            guard let g = GoBetween(AccessWorld.real(.either, hosts), way: way) else { check(false, "no door"); return }
+            WidgetPage.use(port: g.port)
+            let p = NativePlayer(policy: RetryPolicy(delays: way == .none ? [] : [0.5], openTimeout: way == .none ? 7 : 15)), t = Date()
+            p.setVolume(0)
+            p.load { WidgetAddress.url(2_420_603_220) }
+            await until(25) { p.position > 1 || p.status.isOver }
+            if way == .none { check(p.status.isOver, "closed, no help: \(p.status)"); p.stop(); continue }
+            check(p.status == .playing && p.position > 1, "closed, with help: sound after \(time(t)) (\(p.status))")
+            p.seek(to: 90)
+            await until(12) { p.position > 91.5 }
+            check(p.status == .playing && p.position > 91, "closed, with help: jumps (\(p.position))")
+            p.stop()
+            _ = g
+        }
+    }
+
+    /// The whole player at one percent of the volume, so that somebody outside can look who has the media keys (what macOS says
+    /// is playing) while SoundCloud's own player sounds, is paused, jumps and hands over to an ordinary track.
+    private static func widgetKeys() async {
+        NSApplication.shared.setActivationPolicy(.accessory)       // a program without a face never counts as playing
+        guard let s = await shelf(), let raw = try? await s.api.get("/tracks/2420603220") as? [String: Any], let first = Track(json: raw) else { return }
+        defer { _ = s.window }
+        let b = NowPlayingBridge()
+        b.attach(to: s.window)                                      // takes the media keys
+        b.configureNative(api: s.api)
+        b.setVolume(0.01, commit: false)                    // not saved
+        b.play(first, in: [first, s.ordinary[0]])
+        await until(20) { b.state.playing && b.state.position > 0.3 }
+        check(b.state.playing && b.state.position > 0.3 && WidgetPage.shared.count == 1, "plays")
+        func step(_ name: String, _ seconds: Double) async { print("STEP \(name)"); await until(seconds) { false } }
+        await step("playing", 9)
+        b.send(.pause); await step("paused", 4)
+        b.send(.play); await step("goes on", 7)
+        b.seek(to: 0.5); await step("jumped", 4)
+        b.send(.next); await step("ordinary track", 5)
+        check(b.state.title == s.ordinary[0].title && b.state.playing, "the next one")
+        b.send(.pause)
+    }
+
+    /// The internet goes away in the middle of a protected track and comes back: the track goes on by itself.
+    private static func widgetHole() async {
+        final class Tap: @unchecked Sendable { let lock = NSLock(); var off = false; var shut: Bool { get { lock.withLock { off } } set { lock.withLock { off = newValue } } } }
+        let tap = Tap()
+        guard let door = LocalDoor("hole", serve: { l in                    // a plain proxy whose lines can stand still
+            guard let head = l.readHead(max: 8192), let to = head.split(separator: " ").dropFirst().first?.split(separator: ":"), to.count == 2 else { return }
+            while tap.shut { usleep(100_000) }
+            guard let ip = Wire.lookup(String(to[0])).first, let far = Wire.dial(ip, port: UInt16(to[1]) ?? 443, timeout: 8) else { return }
+            l.write("HTTP/1.1 200 OK\r\n\r\n")
+            @Sendable func pour(_ a: Line, _ b: Line) {
+                while case .bytes(let x) = a.read(65536) { while tap.shut { usleep(50_000) }; b.write(x) }
+                shutdown(a.fd, SHUT_RDWR); shutdown(b.fd, SHUT_RDWR)
+            }
+            inBackground("hole") { pour(l, far) }
+            pour(far, l)
+        }) else { check(false, "no door"); return }
+        WidgetPage.use(port: door.port)
+        for (name, hole, policy) in [("short", 7.0, RetryPolicy()), ("long", 16.0, RetryPolicy(delays: [1, 2, 4, 6], openTimeout: 4, stallTimeout: 3))] {
+            let p = NativePlayer(policy: policy), badBefore = bad
+            Spy.log = []; Spy.began = Date()
+            p.widgets = { Spy($0) }
+            p.setVolume(0)
+            p.load { WidgetAddress.url(2_420_603_220) }
+            await until(20) { p.position > 1.5 || p.status.isOver }
+            check(p.status == .playing, "\(name): plays (\(p.status))")
+            tap.shut = true
+            p.seek(to: 100)                                                 // there is nothing of this place yet
+            let t = Date()
+            await until(hole - 1) { p.status == .buffering }
+            check(p.status == .buffering, "\(name): no internet: waits after \(time(t)) (\(p.status))")
+            await until(hole - Date().timeIntervalSince(t)) { false }
+            tap.shut = false
+            let t2 = Date()
+            await until(30) { p.status == .playing && p.position > 101 && p.isRunning || p.status.isOver }
+            check(p.status == .playing && p.position > 100 && p.position < 108, "\(name): \(Int(hole)) s without internet: goes on \(time(t2)) after it is back (\(p.status), \(Int(p.position)) s)")
+            if bad > badBefore { print("     " + Spy.log.joined(separator: "\n     ")) }
+            p.stop()
+        }
+        WidgetPage.use(port: nil)
+    }
+
+    /// A list of real tracks of both kinds, with the crossfade on: each is heard near its end, then the next one.
+    private static func widgetQueue() async {
+        guard let s = await shelf() else { return }
+        let resolver = StreamResolver(api: s.api), list = [s.ordinary[0], s.locked[0], s.locked[1], s.ordinary[1]]
+        defer { _ = s.window }
+        var notices: [String] = [], both = 0
+        let pb = NativePlayback(resolve: { try await resolver.stream(trackId: $0.id) }, report: { _ in }, hasOutput: { true }, crossfade: { 3 })
+        pb.setVolume(0)
+        pb.onNotice = { notices.append($0) }
+        pb.start(list[0], in: list, shuffle: false)
+        for (i, t) in list.enumerated() {
+            await until(20) { pb.state.title == t.title && pb.state.playing && pb.state.position > 0.5 && pb.playersForTests.current.running }
+            check(pb.state.title == t.title && pb.state.position > 0.3 && pb.embedded == (t.locked == true), "\(i + 1): \(t.locked == true ? "protected" : "ordinary") plays, \(Int(pb.state.duration)) s")
+            guard i < 3 else { break }
+            pb.seek(toFraction: 1 - 11 / pb.state.duration)
+            await until(6) { pb.preparedId == list[i + 1].id }
+            check((pb.preparedId != nil) == (list[i + 1].locked == true), "\(i + 1): the next one is \(pb.preparedId == nil ? "not " : "")opened in advance")
+            var end: Date?, crossed = false
+            await until(25) {
+                let p = pb.playersForTests
+                if p.current.running, p.other.running { both += 1 }
+                if pb.crossfading { crossed = true }
+                if end == nil, pb.state.title != t.title { end = Date() }
+                return end != nil && pb.playersForTests.current.running && pb.state.position > 0.25
+            }
+            check(end != nil && !crossed, "\(i + 1): then the next one, heard after \(end.map(time) ?? "never")")
+        }
+        check(both == 0 && notices.isEmpty, "never two at once (\(both)), nothing to say \(notices)")
+        pb.deactivate()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        check(WidgetPage.shared.count == 0, "players left: \(WidgetPage.shared.count)")
+    }
+
+    /// Do the frames of the real pieces lie where the file made in advance puts them?
+    private static func places(_ playlist: URL, _ kind: String) async {
+        func get(_ u: URL) async -> [UInt8] { await withCheckedContinuation { c in OneFile.net(u) { c.resume(returning: (try? $0.get()).map { [UInt8]($0) } ?? []) } } }
+        guard case .song(let p) = SongFile.playlist(String(decoding: await get(playlist), as: UTF8.self), base: playlist), let s = SongFile.start(await get(p.start)) else { check(false, "\(kind): the playlist cannot be made into a file"); return }
+        var off = 0, late = 0, biggest = 0, frame = s.frame ?? 0
+        let picks = Set([0, 1, 2, p.pieces.count / 2, p.pieces.count - 2, p.pieces.count - 1]).filter { p.pieces.indices.contains($0) }.sorted()
+        var places: [Int] = []
+        for i in picks {
+            guard let x = SongFile.piece(await get(p.pieces[i])) else { check(false, "\(kind): piece \(i) cannot be read"); return }
+            if places.isEmpty { frame = x.frame ?? frame; places = SongFile.places(p.seconds, rate: s.rate, frame: frame) }
+            off = max(off, abs(places[i + 1] - places[i] - x.frames.count))
+            if let at = x.at { late = max(late, abs(at / frame - places[i])) }
+            biggest = max(biggest, x.frames.map(\.count).max() ?? 0)
+        }
+        check(off <= 1 && late <= 1 && biggest <= SongFile.room, "\(kind): \(p.pieces.count) pieces, \(s.rate) Hz, frames of \(frame); counts off by \(off), places off by \(late), biggest frame \(biggest)")
     }
 
     private static func until(_ limit: Double, _ done: () -> Bool) async {

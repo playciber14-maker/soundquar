@@ -160,8 +160,10 @@ enum PreviewFixtures {
             favoriteFresh: fresh, deeper: (0..<10).map { track($0 + 3, plays: 900 + $0 * 3_100) })
     }
 
+    /// SQ_PREVIEW_TRACK=1 plays another of the made-up tracks (with SQ_PREVIEW_CASE=hard the first one has no pictures).
+    private static let first = AppMode.preview ? ProcessInfo.processInfo.environment["SQ_PREVIEW_TRACK"].flatMap(Int.init) ?? 0 : 0
     static var playing: TrackState {
-        let t = track(0)
+        let t = track(first)
         return TrackState(title: t.title, artist: t.artist, artworkURL: t.artworkURL, trackURL: t.permalinkURL,
                           duration: t.durationMs / 1000, position: 64, playing: true, liked: true, canLike: true,
                           shuffle: true, canShuffle: true, repeatMode: .all)
@@ -174,11 +176,51 @@ enum PreviewFixtures {
             n += 1
             return QueueEntry(id: n, track: track(i), source: s, queued: queued)
         }
-        let cur = e(0, .list)
+        let cur = e(first, .list)
         let up = [e(7, .other, queued: true), e(3, .list, queued: true)] + (1...6).filter { $0 != 3 }.map { e($0, .list) }
             + (12...14).map { e($0, .related) }
         return (cur, up)
     }
+
+    /// Words for the big screen, written for the preview (no real song).
+    static let notes = """
+    Что нового в 0.17.0:
+    • Эквалайзер: десять ползунков, девять готовых наборов и свои. Кнопка у громкости или ⇧⌘E.
+    • Большой экран «Сейчас играет»: слова песни едут вместе со звуком.
+    • Карточка о новой версии, чтобы не искать её самим.
+    """
+    static let words: [LyricLine] = [
+        (13.6, "Последний поезд ушёл без меня"),
+        (17.7, "и унёс в вагоне чужое тепло."),
+        (21.9, "На табло до утра не менялось ни дня,"),
+        (26.0, "и часы занесло, и перрон замело."),
+        (30.2, "Взять в автомате остывший чай,"),
+        (34.1, "погреть о картонный стакан ладонь"),
+        (38.3, "и слушать, как где-то стучит трамвай,"),
+        (42.4, "и в чьём-то окне не погашен огонь."),
+        (47.6, "Снег на проводах"),
+        (50.8, "держится едва."),
+        (54.0, "В телефоне шёпот,"),
+        (57.0, "но не разобрать слова."),
+        (61.4, "Снег на проводах,"),
+        (64.6, "белая строка."),
+        (68.0, "Кто бы ни был, говори,"),
+        (71.6, "говори, пока не растает."),
+        (92.6, "Дворник греет ладони о край фонаря,"),
+        (96.8, "у него на лопате лежит полстраны."),
+        (101.0, "Говорит, что не стоило ждать января,"),
+        (105.2, "если окна и так до рассвета темны."),
+        (109.4, "Я киваю и мимо замёрзших путей"),
+        (113.6, "ухожу, под ногами хрустит билет,"),
+        (117.8, "и на каждом столбе, будто список гостей,"),
+        (122.0, "снег записывал тех, кого с вечера нет."),
+        (126.4, "Снег на проводах"),
+        (129.6, "держится едва."),
+        (132.8, "В телефоне шёпот,"),
+        (135.8, "но не разобрать слова."),
+        (140.2, "Снег на проводах,"),
+        (143.4, "белая строка."),
+    ].map { LyricLine(t: $0.0, text: $0.1) }
 
     // MARK: Drawn assets
 
@@ -274,8 +316,9 @@ enum PreviewRenderer {
             }
             // the player card (its blur cannot be captured), the small window, the player bar in the narrowest window, and the
             // queue screen (also in the narrowest window)
-            for name in ["card", "mini", "narrow", "queue", "queue-narrow", "draft"] where onlyPages == nil || onlyPages!.contains(name) {
-                let file = dir.appendingPathComponent("\(preset.rawValue)-\(name).png")
+            for name in ["card", "mini", "narrow", "queue", "queue-narrow", "draft", "eq", "eq-own", "eq-narrow", "update", "update-narrow"] + (preset.plain ? nowPictures : []) where onlyPages == nil || onlyPages!.contains(name) || onlyPages!.contains("now*") && name.hasPrefix("now") {
+                let odd = ProcessInfo.processInfo.environment["SQ_PREVIEW_SIZE"].map { "-" + $0 } ?? ""
+                let file = dir.appendingPathComponent("\(preset.rawValue)-\(name)\(name.hasPrefix("now") ? odd : "").png")
                 if renderMini(preset: preset, name, to: file) { print("wrote", file.path) }
                 else { print("FAILED", file.path); failures += 1 }
             }
@@ -300,9 +343,24 @@ enum PreviewRenderer {
             defer { w.orderOut(nil); w.close() }
             return capture(w.contentView!, to: file)
         }
-        let narrow = name == "narrow" || name == "queue-narrow"
+        if nowPictures.contains(name) {
+            let s = ProcessInfo.processInfo.environment["SQ_PREVIEW_SIZE"]?.split(separator: "x").compactMap { Double($0) } ?? []
+            let (window, host, player, _) = makeWindow(page: .home, size: s.count == 2 ? NSSize(width: s[0], height: s[1]) : NSSize(width: 1180, height: 780), big: name)
+            defer { window.orderOut(nil); window.close() }
+            return withExtendedLifetime(player) { capture(host, to: file) }
+        }
+        let narrow = name == "narrow" || name == "queue-narrow" || name == "eq-narrow" || name == "update-narrow"
         let (window, host, player, _) = makeWindow(page: name == "draft" ? .library : .home, size: narrow ? NSSize(width: 860, height: 560) : NSSize(width: 1200, height: 800),
-                                                   cardOpen: name == "card", queueOpen: name.hasPrefix("queue"), draftOpen: name == "draft")
+                                                   cardOpen: name == "card", queueOpen: name.hasPrefix("queue"), draftOpen: name == "draft", update: name.hasPrefix("update"))
+        if name.hasPrefix("eq") {
+            player.equalizer.change { s in
+                s.choose("trap")
+                if name == "eq" { return }
+                s.move(3, to: 3); s.move(8, to: -4); s.save(as: "Мой бас", id: "a"); s.save(as: "Вечером в наушниках", id: "b"); s.move(1, to: 11)
+            }
+            if name == "eq-narrow" { player.equalizer.change { $0.choose("a") } }
+            player.toggleEqualizer()
+        }
         player.sleep.start(.minutes(45))
         defer { player.sleep.cancel(); window.orderOut(nil); window.close() }
         return capture(host, to: file)
@@ -360,7 +418,11 @@ enum PreviewRenderer {
         return 0
     }
 
-    static func makeWindow(page: NavigationModel.Page, size: NSSize, onScreen: Bool = false, cardOpen: Bool = false, queueOpen: Bool = false, draftOpen: Bool = false)
+    /// Pictures of the big screen (the plain themes only).
+    static let nowPictures = ["now", "now-sound", "now-queue", "now-ask", "now-loose"]
+    /// The big screen of the last window made (benches and checks).
+    private(set) static var lastNow: NowScreen?
+    static func makeWindow(page: NavigationModel.Page, size: NSSize, onScreen: Bool = false, cardOpen: Bool = false, queueOpen: Bool = false, draftOpen: Bool = false, big: String? = nil, update: Bool = false)
         -> (NSWindow, NSHostingView<RootView>, NowPlayingBridge, NavigationModel) {
         let nav = NavigationModel()
         nav.page = page
@@ -393,11 +455,21 @@ enum PreviewRenderer {
         }
         ambience.waveformFor = { _ in URL(string: "https://\(PreviewFixtures.host)/wave/0.json") }
         ambience.update(PreviewFixtures.playing)
-        let mini = MiniPlayer()
+        let mini = MiniPlayer(), now = NowScreen(lyrics: LyricsModel(load: { nil }, save: { _ in }))        // asks nobody for words
+        if big != nil { player.queue.showPreview(current: PreviewFixtures.queue.current, upcoming: PreviewFixtures.queue.upcoming, repeatMode: .off) }
+        now.attach(player: player, mini: mini)
+        lastNow = now
+        if let big {
+            var s = PreviewFixtures.playing
+            if let at = ProcessInfo.processInfo.environment["SQ_PREVIEW_AT"].flatMap(Double.init) { s.position = at; player.showPreview(s) }
+            let words = PreviewFixtures.words
+            now.showForPreview(big == "now-ask" ? .undecided : big == "now-sound" || big == "now-none" ? .none : big == "now-loose" ? .ready(.loose(words.map(\.text))) : .ready(.timed(words)),
+                               tab: big == "now-queue" ? .queue : .words)
+        }
         let updates = UpdateController(current: AppVersion("0.9.0"), key: nil, fetch: { Data() })
         // SQ_PREVIEW_UPDATE=1 draws the "update available" button in the top bar
-        if ProcessInfo.processInfo.environment["SQ_PREVIEW_UPDATE"] == "1", let v = AppVersion("0.9.1") {
-            updates.showPreview(UpdateOffer(version: v, notes: "Пример заметок к версии.", url: URL(string: "https://github.com/x")!,
+        if update || ProcessInfo.processInfo.environment["SQ_PREVIEW_UPDATE"] == "1", let v = AppVersion("0.17.0") {
+            updates.showPreview(UpdateOffer(version: v, notes: PreviewFixtures.notes, url: URL(string: "https://github.com/x")!,
                                             sha256: String(repeating: "0", count: 64), size: 1, signature: Data(count: 64)))
         }
         // SQ_PREVIEW_ACCESS=helped|nothing|… (SQ_PREVIEW_ACCESS_MODE=always|off) draws that state in Settings
@@ -405,7 +477,7 @@ enum PreviewRenderer {
         access.showPreview(.init(mode: env["SQ_PREVIEW_ACCESS_MODE"].flatMap(SiteAccess.Mode.init(rawValue:)) ?? .auto,
                                  state: env["SQ_PREVIEW_ACCESS"].flatMap(SiteAccess.State.init(rawValue:)) ?? .open, covers: env["SQ_PREVIEW_ACCESS_COVERS"] != "0"))
         let root = RootView(nav: nav, theme: theme, webView: webView, api: api, library: library,
-                            catalog: catalog, home: home, playlist: playlist, player: player, presence: player.presence, mini: mini, updates: updates, access: access, motion: motion, ambience: ambience, pulse: pulse,
+                            catalog: catalog, home: home, playlist: playlist, player: player, presence: player.presence, mini: mini, now: now, under: now.under, updates: updates, access: access, motion: motion, ambience: ambience, pulse: pulse,
                             onDiscordChange: {}, onDebugChange: {})
         let origin = onScreen ? NSPoint(x: 40, y: 40) : NSPoint(x: -30_000, y: -30_000)
         let window = NSWindow(contentRect: NSRect(origin: origin, size: size),

@@ -60,6 +60,13 @@ describe('service', () => {
     expect(f.calls[0]).toBe('/resolve?url=https%3A%2F%2Fsoundcloud.com%2Fa%2Fb');
     expect(f.calls[1]).toBe('https://wave.sndcdn.com/abc.json');
   });
+  test('the tape gets every value, from the same file as the small waves; a known address saves the first question', async () => {
+    const f = new Fake(answer), w = new WaveformService(new ApiClient(f, { sleep: () => Promise.resolve() }), 2);
+    const [a, b] = await Promise.all([w.all('https://soundcloud.com/a/b', 'https://wave.sndcdn.com/abc.json'), w.get('https://soundcloud.com/a/b')]);
+    expect(a).toEqual([1, 0.5, 1, 0.5]); expect(b).toEqual([1, 1]);
+    expect(f.calls).toEqual(['https://wave.sndcdn.com/abc.json']);
+    expect(await w.all('https://soundcloud.com/a/b')).toEqual(a); expect(f.calls).toHaveLength(1);
+  });
   test('a failure gives no bars and is not remembered', async () => {
     let fail = true;
     const f = new Fake((t) => (fail ? { error: 'http_500' } : answer(t)));

@@ -167,10 +167,12 @@ final class SiteAccess: ObservableObject {
     /// For the page pictures: an invented state.
     func showPreview(_ r: Report) { report = r }
 
-    /// The switch the app uses: the site's window (and the sign-in windows, which share its store), the covers and the sound.
+    /// The switch the app uses: the site's window (and the sign-in windows, which share its store), the covers, the sound and
+    /// SoundCloud's embedded player.
     static func switchApp(_ port: UInt16?) {
         WKWebsiteDataStore.default().proxyConfigurations = port.map { [Fetch.proxy($0)] } ?? []
         Net.use(port: port)
+        WidgetPage.use(port: port)
     }
 }
 

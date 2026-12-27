@@ -1,7 +1,9 @@
 // Finding the address of a track's stream for the app's own player (a port of the Mac StreamPick/StreamResolver).
 // The own engine plays only what E0 showed: HLS with AAC in fragmented MP4 ("aac_160k", "aac_96k"). A Go+ track that only
-// offers its 30-second preview plays that preview (0.8.0); other formats are refused with a code and the player skips the track.
+// offers its 30-second preview plays that preview (0.8.0). A track with other formats only (encrypted ones, mostly) goes to
+// SoundCloud's own embedded player (widget.ts, 0.16.0).
 import type { ApiClient } from '../api';
+import { widgetAddress } from './widget';
 
 export interface Transcoding { url: string; preset: string; proto: string; mime: string; snipped: boolean }
 
@@ -55,6 +57,9 @@ export function pick(list: Transcoding[]): { t: Transcoding; preview: boolean } 
   throw new StreamError('no_format');
 }
 
+/** SoundCloud has the sound of this track, but in no format the engine plays: its own embedded player has to take it. */
+export const needsWidget = (list: Transcoding[]) => list.length > 0 && !list.some((t) => rank({ ...t, snipped: false }) !== null);
+
 /** The transcoding address with the track's authorisation appended, the way the site does it. */
 export function requestTarget(t: Transcoding, authorization: string | undefined): string {
   if (!authorization) return t.url;
@@ -88,8 +93,11 @@ export function forgetMedia() { known.clear(); }
 /** A stream to play: its signed address, and whether it is only the 30-second preview of the track. */
 export interface Stream { url: string; preview: boolean }
 
-async function addressOf(api: Pick<ApiClient, 'json'>, track: unknown, urgent: boolean): Promise<Stream> {
-  const chosen = pick(transcodingsOf(track));
+async function addressOf(api: Pick<ApiClient, 'json'>, id: number, track: unknown, urgent: boolean): Promise<Stream> {
+  const list = transcodingsOf(track);
+  // what a listener without the subscription gets there is up to SoundCloud, as on any page
+  if (needsWidget(list)) return { url: widgetAddress(id), preview: list.every((t) => t.snipped) };
+  const chosen = pick(list);
   const auth = isObj(track) && typeof track.track_authorization === 'string' ? track.track_authorization : undefined;
   const reply = await api.json<unknown>(requestTarget(chosen.t, auth), urgent);
   const url = isObj(reply) ? reply.url : undefined;
@@ -108,8 +116,8 @@ export async function resolveStreamInfo(api: Pick<ApiClient, 'json'>, id: number
   if (seen) {
     known.delete(id);                           // used once: a second try always reads the track anew
     if (now - seen.at < KNOWN_TTL_MS) {
-      try { return await addressOf(api, seen.track, urgent); } catch { /* old data: the full way below */ }
+      try { return await addressOf(api, id, seen.track, urgent); } catch { /* old data: the full way below */ }
     }
   }
-  return addressOf(api, await api.json<unknown>(`/tracks/${id}`, urgent), urgent);
+  return addressOf(api, id, await api.json<unknown>(`/tracks/${id}`, urgent), urgent);
 }

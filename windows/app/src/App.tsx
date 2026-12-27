@@ -3,12 +3,15 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { PlayerStore, type Transport } from './lib/store';
 import { NativeTransport } from './lib/native/transport';
 import { tauriEngine } from './lib/native/engine';
+import { withWidget } from './lib/native/widget';
 import { loadCrossfade } from './lib/native/setting';
 import { makeResolver } from './lib/native/open';
 import { AccessModel } from './lib/access';
-import { accessMode, accessRestart, accessStatus, discordConfig, discordUpdate, emitApp, inTauri, listenApp, mediaUpdate, miniConfig, miniOpen, setCloseToTray, siteOpen, tauriTransport, updateCheck, updateInstall } from './lib/tauri';
+import { accessMode, accessRestart, accessStatus, discordConfig, discordUpdate, emitApp, engineEqualizer, inTauri, listenApp, lyricsAsk, mediaUpdate, miniConfig, miniOpen, setCloseToTray, siteOpen, tauriTransport, updateCheck, updateInstall, updateNotice } from './lib/tauri';
 import { UpdateModel, attemptResult, type UpdateProgress } from './lib/update';
 import { APP_VERSION } from './lib/version';
+import { EqualizerModel, eq, parseSettings } from './lib/equalizer';
+import { windowSeen } from './lib/seen';
 import { applyMiniCommand, loadMiniSettings, parseMiniCommand, relayBars, relaySnapshots } from './lib/mini';
 import { handlePlayerKey } from './lib/keys';
 import { MiniOverlay } from './ui/MiniPlayer';
@@ -22,7 +25,7 @@ import { idbStore, MemoryStore } from './lib/cache';
 import { DataApi } from './lib/data';
 import { LibraryModel } from './lib/library';
 import { WaveformService } from './lib/waveform';
-import { previewCatalog, previewHome, previewPlaylist, previewPlaylistSite, previewSearch, previewSnapshot, previewWaveform } from './lib/preview';
+import { previewCatalog, previewHome, previewLyrics, previewPlaylist, previewPlaylistSite, previewSearch, previewSnapshot, previewWaveform } from './lib/preview';
 import { PlaylistModel, type PlaylistRef } from './lib/playlist';
 import { PlaylistWriter, playlistSite } from './lib/playlist-writer';
 import { PlaylistBook } from './lib/playlist-book';
@@ -30,6 +33,8 @@ import { CatalogModel, TrackPool } from './lib/catalog-model';
 import { HomeModel } from './lib/home';
 import { PlayerBar } from './ui/PlayerBar';
 import { QueuePanel } from './ui/QueuePanel';
+import { EqualizerSlot } from './ui/EqualizerPanel';
+import { UpdateSlot } from './ui/UpdateCard';
 import { AddPlayingButton, TrackMenuProvider } from './ui/TrackMenu';
 import { NewPlaylistOverlay } from './ui/NewPlaylist';
 import { TitleBar } from './ui/TitleBar';
@@ -48,12 +53,21 @@ import { HistoryPage } from './pages/History';
 import { CatalogPage } from './pages/Catalog';
 import { HomePage } from './pages/Home';
 import { PlaylistPage } from './pages/Playlist';
+import { LyricsClient, LyricsModel } from './lib/lyrics';
+import type { Track } from './lib/models';
+import { isPlain } from './lib/design';
+import { NowScreen } from './now/screen';
+import { NowView } from './now/NowView';
+import { paperOf } from './now/song';
+import { useDesign } from './ui/design';
+import { Covered } from './ui/covered';
 
 const NO_PLAYLISTS: never[] = [];
+const PREVIEW_NEWS = ['• Эквалайзер: десять ползунков, девять готовых наборов и свои.', '• Большой экран «Сейчас играет»: слова песни едут вместе со звуком.', '• Карточка о новой версии, чтобы не искать её самим.'];
 
 function makeTransport(api: () => ApiClient, holdsEnd: () => boolean): Transport {
   // the app's own player stands in front of the site transport: it plays everything; the site is only the way to its API
-  if (inTauri()) return new NativeTransport(tauriTransport(), { crossfade: () => loadCrossfade(webStorage()), engine: tauriEngine(), api, stopAtEnd: holdsEnd });
+  if (inTauri()) return new NativeTransport(tauriTransport(), { crossfade: () => loadCrossfade(webStorage()), engine: withWidget(tauriEngine()), api, stopAtEnd: holdsEnd });
   const q = new URLSearchParams(location.search);
   return mockTransport({ playing: q.get('paused') === null, position: Number(q.get('pos') ?? 42), liked: q.get('liked') !== null });
 }
@@ -94,17 +108,24 @@ export function App() {
       onOpen: () => void library.loadIfNeeded(),
     });
     const waves = new WaveformService(api);
+    // the big screen of the playing track (now/): its words come from LRCLIB, and only after a yes
+    const lyrics = new LyricsModel(new LyricsClient(real ? lyricsAsk : previewLyrics()), webStorage());
+    const now = new NowScreen(store, lyrics, real ? (t: Track) => waves.all(t.permalinkUrl ?? '', t.waveformUrl) : async (t: Track) => (new URLSearchParams(location.search).has('nowave') ? [] : previewWaveform(t.permalinkUrl?.length ?? 1, 1800)));
+    if (!real) (window as { __sqNow?: NowScreen }).__sqNow = now;                 // for the checks in a browser
     const waveformFor = real ? (u: string) => waves.get(u) : async (u: string) => previewWaveform(u.length);
-    // Updates (lib/update.ts, updater.rs). A browser preview asks nothing; ?update shows an invented offer.
-    const updates = new UpdateModel({ current: APP_VERSION, kv: webStorage(), check: updateCheck, install: updateInstall });
-    if (!real && new URLSearchParams(location.search).has('update')) updates.showPreview({ version: '0.9.1', notes: 'Что нового:\n• пример заметок к версии' });
+    // Updates (lib/update.ts, updater.rs). A browser preview asks nothing; ?update shows an invented offer, ?update=card its card.
+    const updates = new UpdateModel({ current: APP_VERSION, kv: webStorage(), check: updateCheck, install: updateInstall, seen: windowSeen, notice: (v) => { void updateNotice(v).catch(() => undefined); } });
+    const offered = real ? null : new URLSearchParams(location.search).get('update');
+    if (offered !== null) updates.showPreview({ version: '0.17.0', notes: `Что нового\n${PREVIEW_NEWS.join('\n')}${offered === 'long' ? `\n${PREVIEW_NEWS.join('\n')}` : ''}` }, offered !== '');
+    // The equalizer (lib/equalizer.ts, native-engine/src/eq.rs). ?eq opens its panel in a browser preview.
+    const equalizer = new EqualizerModel(webStorage(), (g) => { void engineEqualizer(g).catch(() => undefined); });
     // Access to SoundCloud (lib/access.ts, access.rs). ?access=<state> shows an invented state in a browser preview.
     const access = new AccessModel({ status: accessStatus, setMode: accessMode, restart: accessRestart, notice: (t, s) => store.showNotice(t, s), playing: () => store.getClock().playing });
     if (!real) { const q = new URLSearchParams(location.search); access.showPreview(q.get('access'), q.get('mode')); }
-    return { store, api, library, catalog, home, playlist, book, waveformFor, transport, updates, access };
+    return { store, api, library, catalog, home, playlist, book, waveformFor, transport, updates, equalizer, access, lyrics, now };
   }, []);
-  const { store, library, catalog, home, playlist, book, waveformFor, updates, access } = app;
-  useEffect(() => () => { app.store.dispose(); app.api.dispose(); if (app.transport instanceof NativeTransport) app.transport.dispose(); }, [app]);
+  const { store, library, catalog, home, playlist, book, waveformFor, updates, equalizer, access, lyrics, now } = app;
+  useEffect(() => () => { app.now.dispose(); app.store.dispose(); app.api.dispose(); if (app.transport instanceof NativeTransport) app.transport.dispose(); }, [app]);
   const view = useSyncExternalStore(store.subscribeView, store.getView);
   useMusicPulse(store, waveformFor);
   const tint = useCoverTint(view.hasTrack ? view.track.artwork : '', store);
@@ -143,6 +164,8 @@ export function App() {
 
   // The mini player: the card here (over a blurred background) and the small window over other programs (lib/mini.ts).
   const [card, setCard] = useState(() => new URLSearchParams(location.search).has('card'));
+  const cardNow = useRef(card);
+  cardNow.current = card;
   const closeCard = useCallback(() => setCard(false), []);
   const detach = useCallback(() => { setCard(false); void miniOpen().catch(() => store.showNotice('Не удалось открыть мини-плеер.')); }, [store]);
   useEffect(() => {
@@ -212,7 +235,42 @@ export function App() {
     const id = setTimeout(() => { if (!store.getView().queueOpen) store.toggleQueue(); }, 400);
     return () => clearTimeout(id);
   }, [store]);
-  useShortcuts({ store, focusSearch, goTo, back: walk(nav.back), forward: walk(nav.forward), mini: () => setCard((c) => !c) });
+  useEffect(() => equalizer.setBeyond(view.track.asIs === true), [equalizer, view.track.asIs]);
+  // The equalizer and the queue stand in the same place, one at a time.
+  useEffect(() => {
+    const offs = [
+      equalizer.subscribe(() => { if (equalizer.getView().open && store.getView().queueOpen) store.closeQueue(); }),
+      store.subscribeView(() => { if (store.getView().queueOpen) equalizer.close(); }),
+    ];
+    return () => offs.forEach((f) => f());
+  }, [equalizer, store]);
+  useEffect(() => {
+    if (inTauri() || !new URLSearchParams(location.search).has('eq')) return undefined;
+    const want = new URLSearchParams(location.search).get('eq')!;
+    if (want) equalizer.change(want.startsWith('{') ? () => parseSettings(want) : eq.choose(want));
+    const id = setTimeout(equalizer.show, 400);
+    return () => clearTimeout(id);
+  }, [equalizer]);
+  // The big screen: only the plain looks have it. Going to another page closes it.
+  const { preset, tokens } = useDesign();
+  const paper = useMemo(() => (isPlain(preset) ? paperOf(preset, tokens) : null), [preset, tokens]);
+  useEffect(() => { now.setPaper(paper); }, [now, paper]);
+  useEffect(() => { now.blocked = () => cardNow.current || !!book.getView().draft || !!document.querySelector('[role="menu"]'); now.over = () => equalizer.getView().open; }, [now, book, equalizer]);
+  const covered = useSyncExternalStore(now.subscribe, () => now.getState().covered);
+  const leave = (fn: () => void) => () => { now.close(); fn(); };
+  useShortcuts({
+    store, focusSearch: () => { if (now.isShown) { now.close(); setTimeout(focusSearch, 60); } else focusSearch(); }, goTo: (p) => leave(() => goTo(p))(), back: leave(walk(nav.back)), forward: leave(walk(nav.forward)),
+    mini: () => setCard((c) => !c), big: () => { if (!now.isShown) setCard(false); now.toggle(); },
+    equalizer: () => { setCard(false); equalizer.toggle(); },
+  });
+  // the notification about a new version was clicked: the window is back (notice.rs), and the card is in sight
+  useEffect(() => listenApp('update-notice', () => { now.close(); setCard(false); updates.showCard(); }), [now, updates]);
+  // a browser preview opens it at once with ?now
+  useEffect(() => {
+    if (inTauri() || !new URLSearchParams(location.search).has('now')) return undefined;
+    const id = setTimeout(() => now.open(), 500);
+    return () => clearTimeout(id);
+  }, [now]);
   const openList = (r: PlaylistRef) => { remember(); for (const k of [...scrolls.current.keys()]) if (k > nav.at) scrolls.current.delete(k); nav.openPlaylist(r); };
 
   return (
@@ -222,6 +280,8 @@ export function App() {
         {(inTauri() || q.has('titlebar')) && <TitleBar />}
         <SiteStyleSync />
         <div className="relative flex min-h-0 flex-1">
+          <Covered value={covered}>
+          <div className="contents" inert={covered} style={covered ? { visibility: 'hidden' } : undefined}>
           <Sidebar page={nav.page} onGo={goTo} onSearch={focusSearch} />
           <div className="relative isolate flex min-w-0 flex-1 flex-col bg-gradient-to-b from-content-top to-content-bottom">
             <LiveBackdrop tint={tint} />
@@ -233,7 +293,7 @@ export function App() {
               <AnimatePresence mode="wait" initial={false}>
                 <motion.div key={`${nav.at}:${nav.page}:${nav.playlist?.id ?? ''}`} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }} onAnimationStart={() => restore(nav.at)}>
                   {nav.playlist ? <PlaylistPage model={playlist} playlist={nav.playlist} player={store} view={view} onBack={walk(nav.back)} from={PAGE_TITLES[nav.page]} />
-                    : nav.page === 'settings' ? <Settings store={store} library={library} updates={updates} access={access} onClose={nav.canBack ? walk(nav.back) : () => goTo('home')} />
+                    : nav.page === 'settings' ? <Settings store={store} library={library} updates={updates} equalizer={equalizer} access={access} lyrics={lyrics} onClose={nav.canBack ? walk(nav.back) : () => goTo('home')} />
                     : nav.page === 'library' ? <LibraryPage model={library} player={store} view={view} onOpenPlaylist={openList} />
                     : nav.page === 'home' ? <HomePage home={home} library={library} catalog={catalog} player={store} view={view} waveformFor={waveformFor} onRefresh={() => void home.update(homeInput(true))} onOpenPlaylist={openList} />
                     : nav.page === 'catalog' ? <CatalogPage model={catalog} player={store} view={view} onOpenPlaylist={openList} incoming={incoming} />
@@ -242,9 +302,15 @@ export function App() {
                 </motion.div>
               </AnimatePresence>
             </main>
+            <UpdateSlot updates={updates} isPlaying={() => store.getClock().playing} bar={view.hasTrack} hidden={covered} />
             <QueuePanel store={store} />
-            <PlayerBar store={store} waveformFor={waveformFor} onMini={() => setCard(true)} />
+            {!covered && <EqualizerSlot model={equalizer} bar={view.hasTrack} />}
+            <PlayerBar store={store} waveformFor={waveformFor} now={now} equalizer={equalizer} onMini={() => setCard(true)} />
           </div>
+          </div>
+          </Covered>
+          {paper && <NowView now={now} store={store} paper={paper} under={card} />}
+          {covered && <EqualizerSlot model={equalizer} bar={false} over />}
           <MiniOverlay s={store} bars={cardBars} plus={<AddPlayingButton s={store} icon={19} />} open={card} onClose={closeCard} onDetach={detach} />
           <NewPlaylistOverlay book={book} />
         </div>

@@ -40,6 +40,8 @@ final class PlayerPresence: ObservableObject {
     @Published fileprivate(set) var notice: String?
     /// The queue screen is open (0.9.1).
     @Published fileprivate(set) var queueOpen = false
+    /// The equalizer's panel is open (0.16.0). It takes the queue's place.
+    @Published fileprivate(set) var equalizerOpen = false
 }
 
 /// What the queue screen shows (0.9.1), published apart from the player state: only the open queue screen redraws when the
@@ -205,6 +207,7 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
     private var nativeApi: SCApi?
     private var playlistToken = 0
     private var linkToken = 0
+    private var keys: Task<Void, Never>?
 
     func configureNative(api: SCApi) {
         nativeApi = api
@@ -230,12 +233,16 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
             stopAtEnd: { [weak self] in self?.sleep.mode == .endOfTrack })
         useNative(nb)
         AudioOutput.watch { [weak nb] in nb?.outputDeviceChanged() }
+        WidgetPage.shared.onSound = { [weak self] in self?.keepKeys() }
     }
 
     /// The crossfade setting (the self-test hands in its own, so the Mac's settings are neither read nor written).
     var crossfadeSetting: () -> Int = { Prefs.crossfadeSeconds }
     /// Seconds of transition the player uses now.
     var crossfadeSeconds: Double { Crossfade.effective(setting: crossfadeSetting(), sleepMode: sleep.mode) }
+
+    /// The equalizer: its settings and its sound (Equalizer/).
+    let equalizer = EqualizerModel.ofApp()
 
     /// Puts `nb` behind the player bar (`configureNative`; the self-test uses a player of local files).
     func useNative(_ nb: NativePlayback) {
@@ -245,6 +252,12 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         nb.onFlow = { [weak self] s in self?.flow.take(s) }
         nb.onUpcoming = { [weak self] t in self?.onUpcoming?(t) }
         nb.setRepeat(repeatWanted)
+        nb.setEqualizer(equalizer.sound) { [weak equalizer] in equalizer?.settings.on == true }
+        nb.onEqualizer = { [weak self, weak nb] in
+            guard let self, let nb, self.equalizer.beyond != nb.beyondEqualizer else { return }
+            self.equalizer.beyond = nb.beyondEqualizer
+        }
+        equalizer.turnedOn = { [weak nb] in nb?.equalizerTurnedOn() }
         nb.onQueue = { [weak self, weak nb] in if let self, let nb, self.native === nb { self.queue.update(nb.queue) } }
         native = nb
         queue.update(nb.queue)
@@ -517,7 +530,10 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         if let native { queue.update(native.queue) } else if queue.repeatMode != repeatWanted { queue.repeatMode = repeatWanted }
     }
 
-    func toggleQueue() { presence.queueOpen.toggle() }
+    func toggleQueue() { presence.queueOpen.toggle(); if presence.queueOpen, presence.equalizerOpen { presence.equalizerOpen = false } }
+    func toggleEqualizer() { presence.equalizerOpen.toggle(); if presence.equalizerOpen { closeQueue() } }
+    func openEqualizer() { if !presence.equalizerOpen { toggleEqualizer() } }
+    func closeEqualizer() { if presence.equalizerOpen { presence.equalizerOpen = false } }
     /// Preview renders: the queue screen open.
     func showQueueForPreview() { presence.queueOpen = true }
     func closeQueue() { if presence.queueOpen { presence.queueOpen = false } }
@@ -587,6 +603,20 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         center.playbackState = s.playing ? .playing : .paused
 
         if let url = s.artworkURL, url != artworkURL { loadArtwork(url) }
+    }
+
+    /// As soon as SoundCloud's own player sounds, WebKit tells macOS that it is the one playing: the media keys and Control
+    /// Center would go to it, without a title. An app that starts to play anew gets them back, so SoundQuar says so again.
+    private func keepKeys() {
+        keys?.cancel()
+        keys = Task { @MainActor [weak self] in
+            for wait in [0.3, 0.7, 1.5, 3.0] {
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                guard let self, !Task.isCancelled, self.state.playing else { return }
+                MPNowPlayingInfoCenter.default().playbackState = .paused
+                self.publish(self.state)
+            }
+        }
     }
 
     private func loadArtwork(_ url: URL) {

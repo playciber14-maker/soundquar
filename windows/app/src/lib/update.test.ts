@@ -1,7 +1,7 @@
 // The same cases as the Mac self-test (Data/SelfTestUpdate.swift), for the interface's part of updates.
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
-  UPDATE_FIRST_DELAY_MS, UPDATE_INTERVAL_MS, UPDATE_TICK_MS, UpdateModel, attemptResult, isNewer, loadUpdateChecks, markAttempt,
+  UPDATE_FIRST_DELAY_MS, UPDATE_INTERVAL_MS, UPDATE_LATER_MS, UPDATE_TICK_MS, UpdateModel, attemptResult, isNewer, laterLeft, loadUpdateChecks, markAttempt, newsOf,
   parseVersion, saveUpdateChecks, shouldAutoCheck, updateErrorText, type UpdateOffer,
 } from './update';
 import type { KeyValue } from './store';
@@ -219,5 +219,55 @@ describe('timer', () => {
     m.stop();
     await vi.advanceTimersByTimeAsync(24 * H);
     expect(m.fetches).toBe(2);
+  });
+});
+
+describe('the card and the notification (0.16.0)', () => {
+  const rig = (kv = mem(), seen = true) => {
+    const s = { at: 1_000_000, offer: { version: '0.17.0', notes: 'n' } as UpdateOffer | null, seen, told: [] as (string | null)[], fail: false };
+    const m = new UpdateModel({ current: '0.16.0', kv, now: () => s.at, seen: () => s.seen, notice: (v) => s.told.push(v), check: async () => s.offer, install: async () => { if (s.fail) throw 'network'; } });
+    return { m, s, kv, card: () => m.getView().card, said: () => s.told.filter((v) => v !== null) };
+  };
+  test('a new version shows the card; nothing new, nothing shown', async () => {
+    const r = rig(); await r.m.tick(); expect(r.card()).toBe(true); expect(r.said()).toEqual([]);          // the window is seen: no notification
+    const q = rig(); q.s.offer = null; await q.m.tick(); expect(q.card()).toBe(false);
+  });
+  test('"Later" is a day, the button at the top stays; a restart does not forget it', async () => {
+    const r = rig(); await r.m.tick(); r.m.later(); expect(r.card()).toBe(false); expect(r.m.getView().offer).not.toBeNull();
+    r.s.at += 23 * H; await r.m.tick(); expect(r.card()).toBe(false);
+    const again = rig(r.kv); again.s.at = r.s.at; await again.m.tick(); expect(again.card()).toBe(false);
+    r.s.at += H; await r.m.tick(); expect(r.card()).toBe(true);
+  });
+  test('it comes back by itself between two checks of the server', async () => {
+    const r = rig(); await r.m.tick(); r.s.at += 5 * H; r.m.later(); r.s.at += 24 * H - 2 * H; await r.m.tick(); const n = r.m.fetches; r.s.at += 2 * H; await r.m.tick(); expect(r.m.fetches).toBe(n); expect(r.card()).toBe(true);
+  });
+  test('a newer version does not wait', async () => {
+    const r = rig(); await r.m.tick(); r.m.later(); r.s.offer = { version: '0.17.1', notes: '' }; r.s.at += 6 * H; await r.m.tick(); expect(r.card()).toBe(true);
+  });
+  test('a clock that was set back, or odd data: the card is shown', () => {
+    const kv = mem(); kv.set('sq.updateLater', JSON.stringify({ version: '0.17.0', until: 5 * UPDATE_LATER_MS }));
+    expect(laterLeft(kv, '0.17.0', 0)).toBe(0); expect(laterLeft(kv, '0.17.0', 4 * UPDATE_LATER_MS)).toBe(UPDATE_LATER_MS); expect(laterLeft(kv, '0.17.0', 5 * UPDATE_LATER_MS)).toBe(0); expect(laterLeft(kv, '0.17.1', 4.5 * UPDATE_LATER_MS)).toBe(0);
+    for (const bad of ['', '{', '5', '{"version":"0.17.0","until":"x"}']) { kv.set('sq.updateLater', bad); expect(laterLeft(kv, '0.17.0', 0), bad).toBe(0); }
+  });
+  test('an unseen window: one notification for each version, not every six hours, and none after a restart', async () => {
+    const r = rig(mem(), false); await r.m.tick(); expect(r.said()).toEqual(['0.17.0']); r.s.at += 6 * H; await r.m.tick(); expect(r.said()).toEqual(['0.17.0']);
+    const again = rig(r.kv, false); await again.m.tick(); expect(again.said()).toEqual([]);
+    r.s.offer = { version: '0.18.0', notes: '' }; r.s.at += 6 * H; await r.m.tick(); expect(r.said()).toEqual(['0.17.0', '0.18.0']);
+  });
+  test('"Later" also takes the notification away; put off: no notification', async () => {
+    const r = rig(); await r.m.tick(); r.m.later(); expect(r.s.told.at(-1)).toBeNull(); r.s.seen = false; r.s.at += 6 * H; await r.m.tick(); expect(r.said()).toEqual([]);
+  });
+  test('checks turned off: the card and the notification go', async () => {
+    const r = rig(); await r.m.tick(); r.m.setEnabled(false); expect(r.card()).toBe(false); expect(r.s.told.at(-1)).toBeNull();
+  });
+  test('a click on the notification shows the card, also a put off one', async () => {
+    const r = rig(); await r.m.tick(); r.m.later(); r.m.showCard(); expect(r.card()).toBe(true); r.s.at += 6 * H; await r.m.tick(); expect(r.card()).toBe(true);
+    const none = rig(); none.m.showCard(); expect(none.card()).toBe(false);
+  });
+  test('a failed install can be put off too', async () => {
+    const r = rig(); r.s.fail = true; await r.m.tick(); await r.m.install(); expect(r.m.getView().phase.kind).toBe('failed'); r.m.later(); expect(r.m.getView().phase.kind).toBe('idle'); expect(r.card()).toBe(false);
+  });
+  test('what is new, without its heading', () => {
+    expect(newsOf('Что нового:\r\n• раз\r\n• два')).toBe('• раз\n• два'); expect(newsOf('## Что нового в 0.17.0\n\nраз')).toBe('раз'); expect(newsOf('Что нового')).toBe('Что нового'); expect(newsOf('• раз')).toBe('• раз'); expect(newsOf('')).toBe('');
   });
 });

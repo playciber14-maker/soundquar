@@ -10,7 +10,7 @@ import ImageIO
 final class ImageCache {
     static let shared = ImageCache()
 
-    enum Variant: String { case color, mono, tiny, hot, split, film
+    enum Variant: String { case color, large, mono, tiny, hot, split, film
         // "На рёбрах": records cut out of film, in three sizes, as a negative and (lit) in their own colours
         case disc, discLit, discSmall, discSmallLit, discBig, discBigLit
     }
@@ -84,7 +84,7 @@ final class ImageCache {
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,   // decoded here, not later while drawing
-            kCGImageSourceThumbnailMaxPixelSize: v == .tiny ? 96 : 600,
+            kCGImageSourceThumbnailMaxPixelSize: v == .tiny ? 96 : v == .large ? 1200 : 600,     // large: the big screen's cover
         ]
         guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
         return variant(img, v, seed: seed)
@@ -93,7 +93,7 @@ final class ImageCache {
     /// `seed`: the same number for the same address, so a record always has the same cut and the same bone in it.
     nonisolated static func variant(_ img: CGImage, _ v: Variant, seed: UInt64 = 0) -> CGImage? {
         switch v {
-        case .color: return img
+        case .color, .large: return img
         case .tiny: return square(img, side: CoverPixels.cells)
         case .mono:
             let f = CIFilter(name: "CIColorControls")!

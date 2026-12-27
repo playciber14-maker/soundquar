@@ -10,13 +10,14 @@ struct Transcoding: Equatable {
 }
 
 enum StreamError: LocalizedError, Equatable {
-    case noMedia, noPlayableFormat, badAddress
+    case noMedia, noPlayableFormat, badAddress, refused
 
     var errorDescription: String? {
         switch self {
         case .noMedia: return "SoundCloud не дал адрес звука для этого трека."
         case .noPlayableFormat: return "Нет подходящего формата звука."
         case .badAddress: return "SoundCloud вернул неверный адрес потока."
+        case .refused: return "Трек защищён, SoundCloud не дал его сыграть."
         }
     }
 }
@@ -24,7 +25,7 @@ enum StreamError: LocalizedError, Equatable {
 /// Finds the address of a track's stream (stage M2). It reads the track and asks for the address the same way the
 /// site's own player does, through the logged-in page (`SCApi`): no token is read, kept or written by this class.
 /// A full stream AVPlayer plays is taken first; with none, the 30-second preview (a Go+ track without the subscription).
-/// Other formats fail with a clear error, and the player skips the track.
+/// A track with other formats only (encrypted ones, mostly) goes to SoundCloud's own embedded player (`WidgetPage`).
 enum StreamPick {
     /// Lower is better. nil = AVPlayer cannot play it (Ogg/Opus, encrypted or unknown protocols). A preview counts only when
     /// nothing full is playable.
@@ -56,6 +57,9 @@ enum StreamPick {
         if let best = list.compactMap({ t in rank(t).map { (t, $0) } }).min(by: { $0.1 < $1.1 })?.0 { return best }
         throw StreamError.noPlayableFormat
     }
+
+    /// SoundCloud has the sound of this track, but in no format AVPlayer plays: its own embedded player has to take it.
+    static func needsWidget(_ list: [Transcoding]) -> Bool { !list.isEmpty && !list.contains { rank($0) != nil } }
 
     /// Reads `media.transcodings` of a track's JSON.
     static func transcodings(of track: [String: Any]) -> [Transcoding] {
@@ -90,7 +94,10 @@ final class StreamResolver {
     /// The stream of track `id`. Asked again for every try: the address is signed and can expire.
     func stream(trackId id: Int) async throws -> StreamSource {
         guard let track = try await api.get("/tracks/\(id)") as? [String: Any] else { throw SCApi.ApiError.badResponse }
-        let pick = try StreamPick.choose(StreamPick.transcodings(of: track))
+        let list = StreamPick.transcodings(of: track)
+        // what a listener without the subscription gets there is up to SoundCloud, as on any page
+        if StreamPick.needsWidget(list) { return StreamSource(url: WidgetAddress.url(id), preview: list.allSatisfy(\.snipped)) }
+        let pick = try StreamPick.choose(list)
         let target = StreamPick.requestURL(pick, authorization: track["track_authorization"] as? String)
         guard let reply = try await api.get(target) as? [String: Any],
               let s = reply["url"] as? String, let url = URL(string: s), url.scheme == "https",

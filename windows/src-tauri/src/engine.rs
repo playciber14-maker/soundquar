@@ -2,6 +2,7 @@
 //! the app's window (it asks the site's API through the page); this side only plays it. No token ever reaches Rust.
 use native_engine::duo::Duo;
 use native_engine::engine::{Event, Status};
+use native_engine::eq::Setting;
 use native_engine::fetch::HttpFetcher;
 use native_engine::retry::RetryPolicy;
 use native_engine::sink::{CpalSink, Sink};
@@ -116,6 +117,13 @@ pub fn engine_volume(app: AppHandle, state: State<'_, NativeEngine>, volume: f64
         return Err("bad_args".into());
     }
     with_engine(&app, &state, |e| { e.set_volume(volume as f32); Ok(()) })
+}
+
+/// The equalizer: ten sliders in dB, or none while it is off.
+#[tauri::command]
+pub fn engine_equalizer(app: AppHandle, state: State<'_, NativeEngine>, gains: Option<Vec<f64>>) -> Result<(), String> {
+    let s = Setting::of(gains.as_deref()).ok_or("bad_args")?;
+    with_engine(&app, &state, |e| { e.set_equalizer(s); Ok(()) })
 }
 
 #[tauri::command]

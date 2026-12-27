@@ -20,6 +20,9 @@ if let code = UpdateE2E.handle(CommandLine.arguments) { exit(code) }    // test 
 
 // `SoundQuar --render-previews <folder>` draws every page in every preset on made-up data and exits.
 #if FLOW_CHECK
+if let i = CommandLine.arguments.firstIndex(of: "--bench-now") {
+    exit(MainActor.assumeIsolated { NowBench.run(CommandLine.arguments.count > i + 1 ? CommandLine.arguments[i + 1] : "now") })
+}
 if let i = CommandLine.arguments.firstIndex(of: "--bench-flow") {
     exit(MainActor.assumeIsolated { FlowBench.run(CommandLine.arguments.count > i + 1 ? CommandLine.arguments[i + 1] : "flow") })
 }

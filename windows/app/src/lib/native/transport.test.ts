@@ -79,7 +79,7 @@ describe('the own player is the only player (0.8.0)', () => {
   });
   test('a track the own player cannot play is skipped, the site is not asked', async () => {
     const api = new FakeApi();
-    api.presets = [{ preset: 'mp3_1_0', protocol: 'progressive', mime: 'audio/mpeg' }];
+    api.presets = [];
     nt.dispose();
     nt = new NativeTransport(inner, { engine: eng, api: () => api });
     nt.onMessage((m) => seen.push(m));

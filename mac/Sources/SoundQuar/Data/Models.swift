@@ -17,6 +17,9 @@ struct Track: Identifiable, Hashable, Codable {
     var createdAt: Date?
     var displayDate: Date?      // release date set by the artist (may lie in the future)
     var waveformURL: URL?       // JSON with the track's waveform (wave.sndcdn.com)
+    var credit: String?         // the artist of the release; the page may belong to a label
+    var fullMs: Double?         // the whole track; `durationMs` is 30 s when only a piece may be played
+    var locked: Bool?           // true: SoundCloud's own player will have to play it (WidgetPage), so it is got ready in time
 
     init?(json: [String: Any]) {
         guard let id = (json["id"] as? NSNumber)?.intValue else { return nil }
@@ -36,7 +39,14 @@ struct Track: Identifiable, Hashable, Codable {
         createdAt = SCDate.parse(json["created_at"] as? String)
         displayDate = SCDate.parse(json["display_date"] as? String)
         waveformURL = (json["waveform_url"] as? String).flatMap(URL.init(string:))
+        let c = ((json["publisher_metadata"] as? [String: Any])?["artist"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        credit = (c?.isEmpty ?? true) ? nil : c
+        fullMs = (json["full_duration"] as? NSNumber)?.doubleValue
+        locked = StreamPick.needsWidget(StreamPick.transcodings(of: json)) ? true : nil
     }
+
+    /// Only a piece of it can be played (a Go+ track without the subscription).
+    var isPiece: Bool { fullMs.map { $0 - durationMs > 2000 } ?? false }
 
     /// When the track came out: the artist's release date, unless it is missing or still in the future.
     func releaseDate(now: Date = Date()) -> Date? {

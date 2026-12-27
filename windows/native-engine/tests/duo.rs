@@ -2,6 +2,7 @@
 //! device that pulls from both outputs and keeps what each one played.
 use native_engine::duo::Duo;
 use native_engine::engine::{Event, Status};
+use native_engine::eq::Setting;
 use native_engine::error::{EngineError, Result};
 use native_engine::fetch::Fetcher;
 use native_engine::retry::RetryPolicy;
@@ -300,4 +301,35 @@ fn an_old_track_that_ended_under_a_late_next_one_is_not_started_again_and_stay_t
     assert!(r.duo.stay());
     let ev = r.events.lock().unwrap()[before..].to_vec();
     assert_eq!(ev.first().map(|e| e.status), Some(Status::Ended), "the end nobody was told about: {ev:?}");
+}
+
+#[test]
+fn the_equalizer_reaches_both_players_whenever_they_are_made() {
+    let quiet = Setting::of(Some(&[-6.0; 10])).unwrap();
+    let second = |pcm: &[f32], n: usize| rms(&pcm[RATE as usize * 2 * n..RATE as usize * 2 * (n + 1)]);
+    // without it
+    let mut r = rig(Mem::new(), false);
+    r.duo.load(&format!("{A}index.m3u8"), 0.0, true).unwrap();
+    r.wait("the end", |ev| ev.last().map(|e| e.status == Status::Ended).unwrap_or(false));
+    let plain = r.pcm(0);
+    // set before anything plays, then the second player is made by the crossfade
+    let mut r = rig(Mem::new(), false);
+    r.duo.set_equalizer(quiet);
+    r.duo.load(&format!("{A}index.m3u8"), 0.0, true).unwrap();
+    r.wait("2 s", |ev| ev.last().map(|e| e.position > 2.3).unwrap_or(false));
+    r.duo.crossfade(&format!("{B}index.m3u8"), 0.5).unwrap();
+    r.wait("the new track to end", |ev| ev.last().map(|e| e.status == Status::Ended).unwrap_or(false));
+    for i in 0..2 {
+        let db = 20.0 * (second(&r.pcm(i), 1) / second(&plain, 1)).log10();
+        assert!((db + 6.0).abs() < 0.5, "player {i}: {db} dB instead of -6");
+    }
+    // switched off while it plays: as loud as without it from then on
+    let mut r = rig(Mem::new(), false);
+    r.duo.set_equalizer(quiet);
+    r.duo.load(&format!("{A}index.m3u8"), 0.0, true).unwrap();
+    r.wait("0.5 s", |ev| ev.last().map(|e| e.position > 0.4).unwrap_or(false));
+    r.duo.set_equalizer(Setting::FLAT);
+    r.wait("the end", |ev| ev.last().map(|e| e.status == Status::Ended).unwrap_or(false));
+    let db = 20.0 * (second(&r.pcm(0), 4) / second(&plain, 4)).log10();
+    assert!(db.abs() < 0.1, "off: {db} dB");
 }

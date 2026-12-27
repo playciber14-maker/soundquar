@@ -21,13 +21,28 @@ enum Waveform {
     @MainActor
     static func load(_ url: URL?, bars: Int = 180) async -> [Double] {
         if AppMode.preview, let url, url.host == PreviewFixtures.host { return PreviewFixtures.waveform(seed: url.path, bars: bars) }
-        guard let url, url.host?.hasSuffix("sndcdn.com") == true else { return [] }
-        if let c = cache[url] { return reduce(samples: c.samples, height: c.height, bars: bars) }
+        guard let w = await fetch(url) else { return [] }
+        return reduce(samples: w.samples, height: w.height, bars: bars)
+    }
+
+    /// Every value SoundCloud has (usually 1800), 0...1: the tape of the big screen.
+    @MainActor
+    static func all(_ url: URL?) async -> [Float] {
+        if AppMode.preview, let url, url.host == PreviewFixtures.host { return PreviewFixtures.waveform(seed: url.path, bars: 1800).map(Float.init) }
+        guard let w = await fetch(url), !w.samples.isEmpty else { return [] }
+        let h = w.height > 0 ? w.height : w.samples.max() ?? 1
+        return w.samples.map { Float(min(1, max(0, $0 / max(1, h)))) }
+    }
+
+    @MainActor
+    private static func fetch(_ url: URL?) async -> (samples: [Double], height: Double)? {
+        guard let url, url.host?.hasSuffix("sndcdn.com") == true else { return nil }
+        if let c = cache[url] { return c }
         guard let (data, _) = try? await Net.data(from: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let samples = (json["samples"] as? [NSNumber])?.map(\.doubleValue) else { return [] }
-        let height = (json["height"] as? NSNumber)?.doubleValue ?? 0
-        cache[url] = (samples, height)
-        return reduce(samples: samples, height: height, bars: bars)
+              let samples = (json["samples"] as? [NSNumber])?.map(\.doubleValue) else { return nil }
+        let w = (samples, (json["height"] as? NSNumber)?.doubleValue ?? 0)
+        cache[url] = w
+        return w
     }
 }

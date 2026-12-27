@@ -12,6 +12,7 @@ pub mod decode;
 pub mod demux;
 pub mod duo;
 pub mod engine;
+pub mod eq;
 pub mod error;
 pub mod fetch;
 pub mod hls;
